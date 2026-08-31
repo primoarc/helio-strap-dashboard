@@ -78,9 +78,23 @@ def _sleep_segments(slp: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _ts_iso(unix: Optional[int]) -> Optional[str]:
+    """
+    Convierte un epoch (seg) a ISO, tolerando datos corruptos de Zepp.
+
+    Zepp a veces devuelve timestamps basura (p. ej. enteros negativos enormes)
+    para un día sin sueño registrado. Sin este guard, un solo día así tumbaba
+    el snapshot completo (7 días) y todo caía a demo.
+    """
     if not unix:
         return None
-    return datetime.fromtimestamp(int(unix), tz=timezone.utc).isoformat()
+    try:
+        ts = int(unix)
+        # Rango razonable: año 2000 – 2100. Fuera de ahí, es basura.
+        if not (946684800 <= ts <= 4102444800):
+            return None
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    except (ValueError, OSError, OverflowError, TypeError):
+        return None
 
 
 def _hr_series(hr: list[int]) -> list[dict[str, int]]:

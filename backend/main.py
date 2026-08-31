@@ -182,6 +182,7 @@ def _build_snapshot() -> dict:
     try:
         return _real_snapshot(client)
     except (ZeppError, Exception) as e:  # noqa: BLE001 — degradar a demo, no caer
+        logger.warning("Falling back to demo snapshot: %s: %s", type(e).__name__, e)
         snap = build_demo_snapshot()
         snap["device"]["model"] = f"Amazfit Helio (demo · {type(e).__name__})"
         return snap
