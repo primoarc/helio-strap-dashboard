@@ -17,7 +17,7 @@ import MiniRingStat from './components/MiniRingStat'
 import HeartRateChart from './components/HeartRateChart'
 import SleepStages from './components/SleepStages'
 import ActivityBars from './components/ActivityBars'
-import WeekTrend from './components/WeekTrend'
+import TrendChart from './components/TrendChart'
 import Workouts from './components/Workouts'
 import StatTile from './components/StatTile'
 import Heartbeat from './components/Heartbeat'
@@ -388,25 +388,75 @@ export default function App() {
           </Panel>
         </div>
 
-        {/* Fila 4 — actividad por hora + tendencia semanal */}
+        {/* Fila 4 — actividad por hora */}
         <div className="mt-4 grid grid-cols-12 gap-4">
           <Panel
             id="activity"
-            className="col-span-12 lg:col-span-7"
+            className="col-span-12"
             title={`${copy.hourlySteps} · ${recordLabel}`}
             delay={0}
           >
             <ActivityBars hourly={a.hourly} />
           </Panel>
-          <Panel
-            id="trends"
-            className="col-span-12 lg:col-span-5"
-            title={copy.readiness7}
-            delay={60}
-          >
-            <WeekTrend week={week} metric={(d) => d.readiness} lang={lang} />
-          </Panel>
         </div>
+
+        {/* Fila 5 — tendencias: readiness, estrés, HRV y sueño, cada una con
+            su propio toggle 7D/30D para comparar tu semana vs tu mes. */}
+        <Panel id="trends" className="mt-4" title={copy.navTrends} delay={60}>
+          <div className="grid grid-cols-1 gap-x-8 gap-y-6 sm:grid-cols-2">
+            <div>
+              <h3 className="mb-1 font-mono text-[11px] uppercase tracking-wider text-muted">
+                {copy.readiness7}
+              </h3>
+              <TrendChart
+                data={week}
+                metric={(d) => d.readiness}
+                lang={lang}
+                colorFrom="var(--color-recovery)"
+                colorTo="var(--color-solar-bright)"
+              />
+            </div>
+            <div>
+              <h3 className="mb-1 font-mono text-[11px] uppercase tracking-wider text-muted">
+                {copy.stress}
+              </h3>
+              <TrendChart
+                data={week}
+                metric={(d) => d.stress}
+                lang={lang}
+                colorFrom="var(--color-solar)"
+                colorTo="var(--color-strain)"
+                invert
+              />
+            </div>
+            <div>
+              <h3 className="mb-1 font-mono text-[11px] uppercase tracking-wider text-muted">
+                HRV
+              </h3>
+              <TrendChart
+                data={week}
+                metric={(d) => d.heart.hrv}
+                lang={lang}
+                colorFrom="var(--color-effort)"
+                colorTo="#7fe6ff"
+                scale="auto"
+                unit="ms"
+              />
+            </div>
+            <div>
+              <h3 className="mb-1 font-mono text-[11px] uppercase tracking-wider text-muted">
+                {copy.sleep}
+              </h3>
+              <TrendChart
+                data={week}
+                metric={(d) => d.sleep.score}
+                lang={lang}
+                colorFrom="var(--color-sleep)"
+                colorTo="#b8b4ff"
+              />
+            </div>
+          </div>
+        </Panel>
 
         <footer className="mt-8 flex items-center justify-between border-t border-line pt-4 font-mono text-[11px] text-faint">
           <span>{copy.footerProduct}</span>

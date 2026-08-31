@@ -49,10 +49,15 @@ export function numberFormat(lang: Lang): Intl.NumberFormat {
   return new Intl.NumberFormat(locale(lang))
 }
 
-/** color semántico por zonas estilo WHOOP (verde / amarillo / rojo) */
-export function scoreTone(v: number): string {
-  if (v >= 67) return 'var(--color-recovery)' // verde — recuperado
-  if (v >= 34) return 'var(--color-recovery-mid)' // amarillo — medio
+/**
+ * Color semántico por zonas estilo WHOOP (verde / amarillo / rojo).
+ * `invert` es para métricas donde BAJO es bueno (p. ej. estrés): así un
+ * valor bajo cae en zona verde en vez de roja.
+ */
+export function scoreTone(v: number, invert = false): string {
+  const score = invert ? 100 - v : v
+  if (score >= 67) return 'var(--color-recovery)' // verde — recuperado
+  if (score >= 34) return 'var(--color-recovery-mid)' // amarillo — medio
   return 'var(--color-recovery-low)' // rojo — bajo
 }
 
