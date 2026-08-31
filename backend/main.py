@@ -38,7 +38,10 @@ from backend.zepp.normalize import build_snapshot, extract_daily, workouts_by_da
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
 CACHE_TTL = int(os.getenv("CACHE_TTL_SECONDS", "900"))  # 15 min por defecto
-DAYS = 7
+# Ventana de historial devuelta en `week`. 30 días alcanza para el toggle
+# 7D/30D del frontend; band_data/events_* ya son 1 llamada por rango, así que
+# ampliarla no multiplica peticiones a Zepp.
+DAYS = 30
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Helio Strap API", version="0.1.0")

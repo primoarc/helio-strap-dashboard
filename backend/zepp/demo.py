@@ -76,12 +76,15 @@ def _day(seed: int, date: str) -> dict:
     }
 
 
+HISTORY_DAYS = 30
+
+
 def build_demo_snapshot() -> dict:
     today = datetime(2026, 6, 25)
     week = []
-    for i in range(6, -1, -1):
+    for i in range(HISTORY_DAYS - 1, -1, -1):
         d = today - timedelta(days=i)
-        week.append(_day(1000 + (6 - i) * 7, d.strftime("%Y-%m-%d")))
+        week.append(_day(1000 + (HISTORY_DAYS - 1 - i) * 7, d.strftime("%Y-%m-%d")))
     return {
         "device": {
             "name": "Helio Strap",

@@ -85,7 +85,7 @@ export interface HealthSnapshot {
     name: string
   }
   today: DayData
-  /** últimos 7 días para tendencias (incluye hoy al final) */
+  /** historial para tendencias, orden ascendente, hoy al final (hasta 30 días) */
   week: DayData[]
   source: 'demo' | 'zepp'
 }

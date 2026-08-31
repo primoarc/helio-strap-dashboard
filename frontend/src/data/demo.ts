@@ -151,13 +151,15 @@ function buildDay(dayIndex: number, dateISO: string): DayData {
   }
 }
 
+const HISTORY_DAYS = 30
+
 export function buildDemoSnapshot(): HealthSnapshot {
   const today = new Date('2026-06-25')
   const week: DayData[] = []
-  for (let i = 6; i >= 0; i--) {
+  for (let i = HISTORY_DAYS - 1; i >= 0; i--) {
     const d = new Date(today)
     d.setDate(today.getDate() - i)
-    week.push(buildDay(6 - i, d.toISOString().slice(0, 10)))
+    week.push(buildDay(HISTORY_DAYS - 1 - i, d.toISOString().slice(0, 10)))
   }
   return {
     device: {

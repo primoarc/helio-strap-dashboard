@@ -289,7 +289,8 @@ export default function App() {
           hint={copy.baseline7}
           delay={90}
         >
-          <RecoveryCoach today={today} week={week} lang={lang} />
+          {/* Baseline fijo a 7 días aunque `week` traiga más historial (30D). */}
+          <RecoveryCoach today={today} week={week.slice(-7)} lang={lang} />
         </Panel>
 
         <Panel
