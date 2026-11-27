@@ -139,6 +139,18 @@ class SummaryFields(unittest.TestCase):
         )
 
 
+class Stress(unittest.TestCase):
+    def test_current_and_daily_average_are_separate(self):
+        event = {
+            "timestamp": 1750852800000,
+            "avgStress": "31",
+            "data": [{"value": 20}, {"value": 60}],
+        }
+        self.assertEqual(list(extract_daily([event], "stress").values()), [60])
+        self.assertEqual(list(extract_daily([event], "stressAvg").values()), [31])
+        self.assertEqual(extract_daily([{**event, "avgStress": "0"}], "stressAvg"), {})
+
+
 class Readiness(unittest.TestCase):
     def test_uses_global_score_not_physical_subscore(self):
         def ev(ts, **value):

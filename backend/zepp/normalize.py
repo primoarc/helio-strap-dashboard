@@ -170,6 +170,9 @@ def extract_metric(item: dict[str, Any], kind: str) -> Optional[float]:
         lo, hi = item.get("minStress"), item.get("maxStress")
         nums = [float(x) for x in (lo, hi) if str(x).replace(".", "", 1).isdigit()]
         return _mean(nums)
+    if kind == "stressAvg":
+        avg = to_number(item.get("avgStress"))
+        return avg if avg is not None and 0 < avg <= 100 else None
     if kind == "spo2":
         # La app muestra la lectura puntual; cada evento trae `extra.spo2`.
         extra = _as_obj(item.get("extra")) or {}
@@ -265,7 +268,8 @@ def build_day(
         "readiness": metric("readiness"),
         "bodyBattery": metric("bodyBattery"),  # máximo del día
         "bodyBatteryNow": metric("bodyBatteryNow", minimum=0),
-        "stress": metric("stress"),
+        "stress": metric("stress"),  # última lectura del día
+        "stressAvg": metric("stressAvg"),  # promedio del día
         "exertion": metric("exertion", minimum=0),
         "spo2": metric("spo2"),
         "sleep": {
@@ -381,7 +385,7 @@ def _event_date(ev: dict[str, Any], kind: str, offsets: dict[str, int]) -> Optio
     """Día local de un evento (reglas contrastadas con las fechas de sueño)."""
     ts = ev.get("timestamp") or ev.get("time")
     noon = 12 * 3600  # medianoche local + 12 h cae en su fecha UTC
-    if kind == "stress":  # medianoche local
+    if kind in ("stress", "stressAvg"):  # medianoche local
         return _utc_date(ts, noon)
     if kind == "spo2":  # instante de la medición
         return _local_date(ts, offsets)

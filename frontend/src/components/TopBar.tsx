@@ -49,7 +49,7 @@ export default function TopBar({
         <p className="mt-0.5 text-sm text-muted">{recordLabel}</p>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <button
           onClick={onLangToggle}
           className="panel panel-hover flex h-[52px] items-center gap-1 rounded-lg px-2 font-mono text-[11px] uppercase text-muted"
@@ -93,6 +93,8 @@ export default function TopBar({
         <button
           onClick={onRefresh}
           disabled={refreshing}
+          title={copy.bandSyncTitle}
+          aria-label={copy.bandSyncTitle}
           className="panel panel-hover flex items-center gap-2 px-3.5 py-2.5 text-sm text-muted hover:text-ink disabled:opacity-60"
         >
           <Icon
@@ -100,8 +102,8 @@ export default function TopBar({
             size={16}
             className={refreshing ? 'animate-spin text-solar' : 'text-solar'}
           />
-          <span className="hidden font-mono text-[11px] sm:inline">
-            {relTime(data.device.lastSync, lang)}
+          <span className="tnum text-xs">
+            {copy.bandShort} · {data.device.bandSync ? relTime(data.device.bandSync, lang) : '—'}
           </span>
         </button>
       </div>

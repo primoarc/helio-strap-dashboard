@@ -91,7 +91,7 @@ def build_demo_snapshot() -> dict:
             "name": "Helio Strap",
             "model": "Amazfit Helio (demo backend)",
             "battery": 78,
-            "lastSync": datetime.now(timezone.utc).isoformat(),
+            "bandSync": datetime.now(timezone.utc).isoformat(),
         },
         "user": {"name": "Atleta"},
         "today": week[-1],

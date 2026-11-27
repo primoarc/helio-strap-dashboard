@@ -83,7 +83,7 @@ export interface HealthSnapshot {
     name: string
     model: string
     battery: number | null // 0-100; null = Zepp no expone la batería
-    lastSync: string // ISO
+    bandSync: string | null // ISO: última sincronización de la banda
   }
   user: {
     name: string

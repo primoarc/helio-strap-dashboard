@@ -116,7 +116,7 @@ class RealSnapshot(Base):
         self.assertEqual(len(set(client.detail_calls)), 2)
         self.assertEqual(snap["today"]["activity"]["steps"], 1440)
         self.assertEqual(snap["today"]["heart"]["max"], 60)
-        self.assertTrue(snap["device"]["lastSync"].endswith("+00:00"))
+        self.assertIsNone(snap["device"]["bandSync"])  # sin dato, no se inventa
 
 
 class Brief(Base):

@@ -107,7 +107,7 @@ curl -H "Authorization: Bearer $OPTIMUS_API_KEY" "https://<your-app>/api/optimus
 ```
 
 Metrics Zepp does not provide are omitted. `entrenamientos` is a total for the
-period; steps and active minutes only count completed days.
+period; steps, active minutes and stress only count completed days.
 
 ### 5. Deploy to Vercel
 

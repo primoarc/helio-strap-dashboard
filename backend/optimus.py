@@ -2,7 +2,7 @@
 
 Lo que no existe en los datos se omite: nunca se envía null ni un estimado.
 Sueño y recuperación cuentan las noches que terminan hasta hoy; pasos, minutos
-activos y entrenamientos cuentan solo días completos (hasta ayer).
+activos, estrés y entrenamientos cuentan solo días completos (hasta ayer).
 """
 
 from __future__ import annotations
@@ -67,9 +67,10 @@ _NIGHT_METRICS: dict[str, tuple[Reader, int]] = {
     "recuperacion_score": (lambda d: d["readiness"], 1),
     "spo2_pct": (lambda d: d["spo2"], 1),
 }
-_ACTIVITY_METRICS: dict[str, tuple[Reader, int]] = {
+_DAY_METRICS: dict[str, tuple[Reader, int]] = {
     "pasos_promedio": (_worn(lambda d: d["activity"]["steps"]), 0),
     "minutos_activos": (_worn(lambda d: d["activity"]["activeMinutes"]), 0),
+    "estres_promedio": (lambda d: d["stressAvg"], 1),
 }
 
 
@@ -105,7 +106,7 @@ def _workout_count(days: list[dict]) -> Optional[int]:
 def _metrics(by_date: dict, today: date, length: int) -> dict:
     out: dict[str, dict] = {}
     # (métricas, último día del período actual)
-    groups = ((_NIGHT_METRICS, today), (_ACTIVITY_METRICS, today - timedelta(days=1)))
+    groups = ((_NIGHT_METRICS, today), (_DAY_METRICS, today - timedelta(days=1)))
     for metrics, end in groups:
         current = _window(by_date, end, length)
         previous = _window(by_date, end - timedelta(days=length), length)

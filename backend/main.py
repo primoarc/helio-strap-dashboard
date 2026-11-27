@@ -104,6 +104,7 @@ _METRIC_EVENTS = [
     ("exertion", "v2", "Charge", "summary", "exertion"),
     ("hrv", "v2", "hrv_sdnn", "real_data", "hrv"),
     ("stress", "user", "all_day_stress", None, "stress"),
+    ("stressAvg", "user", "all_day_stress", None, "stressAvg"),
     ("spo2", "user", "blood_oxygen", "click", "spo2"),
 ]
 
@@ -203,7 +204,6 @@ def _real_snapshot(client: HuamiClient) -> dict:
         "name": "Helio Strap",
         "model": "Amazfit Helio",
         "battery": int(batt_env) if batt_env.isdigit() else None,
-        "lastSync": datetime.now(timezone.utc).isoformat(),
     }
     return build_snapshot(
         days,

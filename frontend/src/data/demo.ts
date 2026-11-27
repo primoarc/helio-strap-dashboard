@@ -169,7 +169,7 @@ export function buildDemoSnapshot(): HealthSnapshot {
       name: 'Helio Strap',
       model: 'Amazfit Helio',
       battery: 78,
-      lastSync: new Date('2026-06-25T08:42:00').toISOString(),
+      bandSync: new Date('2026-06-25T08:42:00').toISOString(),
     },
     user: { name: 'Atleta' },
     today: week[week.length - 1],

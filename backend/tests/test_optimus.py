@@ -17,6 +17,7 @@ def make_day(offset, **changes):
         "date": (TODAY - timedelta(days=offset)).isoformat(),
         "readiness": 80,
         "spo2": None,
+        "stressAvg": 30,
         "sleep": {
             "totalMinutes": 400,
             "score": 70,
@@ -97,6 +98,12 @@ class Summary(unittest.TestCase):
         days = [make_day(0, activity__steps=10)] + [make_day(i) for i in range(1, 31)]
         metrics = build_summary(snapshot(days), "last_night", NOW)["metrics"]
         self.assertEqual(metrics["pasos_promedio"]["value"], 8000)
+
+    def test_stress_averages_completed_days(self):
+        days = [make_day(0, stressAvg=90)]
+        days += [make_day(i, stressAvg=40 if i < 8 else 20) for i in range(1, 31)]
+        metrics = build_summary(snapshot(days), "last_7_days", NOW)["metrics"]
+        self.assertEqual(metrics["estres_promedio"], {"value": 40, "previous_value": 20})
 
     def test_previous_value_omitted_without_history(self):
         metrics = build_summary(snapshot([make_day(0)]), "last_night", NOW)["metrics"]
