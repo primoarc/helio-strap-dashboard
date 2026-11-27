@@ -150,6 +150,13 @@ class Stress(unittest.TestCase):
         self.assertEqual(list(extract_daily([event], "stressAvg").values()), [31])
         self.assertEqual(extract_daily([{**event, "avgStress": "0"}], "stressAvg"), {})
 
+    def test_latest_day_has_no_average_yet(self):
+        dates = ("2026-06-24", "2026-06-25")
+        metrics = {d: {"stress": 50, "stressAvg": 30} for d in dates}
+        week = snapshot([day(d) for d in dates], metrics_by_date=metrics)["week"]
+        self.assertEqual([d["stressAvg"] for d in week], [30, None])
+        self.assertEqual(week[-1]["stress"], 50)
+
 
 class Readiness(unittest.TestCase):
     def test_uses_global_score_not_physical_subscore(self):

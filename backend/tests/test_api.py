@@ -152,6 +152,16 @@ class Brief(Base):
         self.assertNotEqual(main._brief_key(compact), main._brief_key(readiness))
         self.assertEqual(len(compact["week"]), 7)
 
+    def test_stress_comes_from_completed_days(self):
+        snap = real_snapshot()
+        snap["week"][-2]["stressAvg"] = 70
+        compact = main._compact_snapshot(snap)
+        self.assertEqual(compact["stress_prev_day_avg"], 70)
+        self.assertIsNone(compact["week"][-1]["stress_avg"])
+        brief = main._local_daily_brief(compact, "es")
+        self.assertIn("estrés promedio de ayer 70", brief["summary"])
+        self.assertTrue(any("Estrés alto ayer" in w for w in brief["warnings"]))
+
     def test_no_brief_from_sample_data(self):
         self.configured(side_effect=TimeoutError())
         call = self.openai()

@@ -452,11 +452,13 @@ export default function App() {
             </div>
             <div>
               <h3 className="mb-1 font-mono text-[11px] uppercase tracking-wider text-muted">
-                {copy.stress}
+                {copy.stressDaily}
               </h3>
+              {/* solo días completos: el promedio de hoy aún cambia */}
               <TrendChart
-                data={week}
-                metric={(d) => d.stress}
+                data={week.slice(0, -1)}
+                metric={(d) => d.stressAvg}
+                latestLabel={copy.lastDay}
                 lang={lang}
                 colorFrom="var(--color-solar)"
                 colorTo="var(--color-strain)"

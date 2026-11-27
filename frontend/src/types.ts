@@ -66,7 +66,8 @@ export interface DayData {
   readiness: number | null
   bodyBattery: number | null // 0-100, máximo del día
   bodyBatteryNow: number | null // 0-100, nivel actual (solo el último día)
-  stress: number | null // 0-100
+  stress: number | null // 0-100, última lectura del día
+  stressAvg: number | null // promedio del día; null en el último (incompleto)
   exertion: number | null // 0-100
   spo2: number | null // %
   sleep: SleepData

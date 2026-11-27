@@ -117,13 +117,15 @@ function buildDay(dayIndex: number, dateISO: string): DayData {
   ).toISOString()
 
   const bodyBattery = clamp(Math.round(readiness * 0.7 + r() * 30), 20, 100)
+  const stress = clamp(Math.round(28 + r() * 45), 8, 92)
 
   return {
     date: dateISO,
     readiness,
     bodyBattery,
     bodyBatteryNow: bodyBattery - 12,
-    stress: clamp(Math.round(28 + r() * 45), 8, 92),
+    stress,
+    stressAvg: stress,
     exertion: clamp(Math.round(4 + r() * 24), 0, 100),
     spo2: Math.round(95 + r() * 3),
     sleep: {
@@ -164,6 +166,7 @@ export function buildDemoSnapshot(): HealthSnapshot {
     d.setDate(today.getDate() - i)
     week.push(buildDay(HISTORY_DAYS - 1 - i, d.toISOString().slice(0, 10)))
   }
+  week[week.length - 1].stressAvg = null // hoy aún no está completo
   return {
     device: {
       name: 'Helio Strap',

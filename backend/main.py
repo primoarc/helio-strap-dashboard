@@ -251,6 +251,7 @@ def _snapshot_cached(refresh: bool = False) -> dict:
 
 def _compact_snapshot(snap: dict) -> dict:
     today = snap["today"]
+    yesterday = snap["week"][-2] if len(snap["week"]) > 1 else {}
     return {
         "date": today["date"],
         "source": snap.get("source"),
@@ -258,7 +259,7 @@ def _compact_snapshot(snap: dict) -> dict:
         "hybrid_charge": today["bodyBatteryNow"],
         "hybrid_charge_peak": today["bodyBattery"],
         "exertion": today["exertion"],
-        "stress": today["stress"],
+        "stress_prev_day_avg": yesterday.get("stressAvg"),
         "spo2": today["spo2"],
         "sleep": {
             "score": today["sleep"]["score"],
@@ -286,7 +287,7 @@ def _compact_snapshot(snap: dict) -> dict:
                 "sleep": d["sleep"]["score"],
                 "hrv": d["heart"]["hrv"],
                 "rhr": d["heart"]["resting"],
-                "stress": d["stress"],
+                "stress_avg": d["stressAvg"],
                 "hybrid_charge_peak": d["bodyBattery"],
                 "exertion": d["exertion"],
             }
@@ -310,7 +311,7 @@ def _local_daily_brief(compact: dict, lang: str = "es") -> dict:
     minutes = compact["sleep"]["minutes"]
     hrv = show(compact["heart"]["hrv"])
     rhr = show(compact["heart"]["resting"])
-    stress = compact["stress"]
+    stress = compact["stress_prev_day_avg"]
     exertion = compact["exertion"]
     spo2 = compact["spo2"]
     hybrid = show(compact["hybrid_charge"])
@@ -357,15 +358,15 @@ def _local_daily_brief(compact: dict, lang: str = "es") -> dict:
         )
     if stress is not None and stress >= 60:
         warnings.append(
-            "High stress: lower intensity if you feel fatigued."
+            "High stress yesterday: lower intensity if you feel fatigued."
             if en
-            else "Estrés alto: baja intensidad si notas fatiga."
+            else "Estrés alto ayer: baja intensidad si notas fatiga."
         )
 
     slept = f"{minutes // 60}h {minutes % 60:02d}m" if minutes else "—"
     if en:
         summary = (
-            f"Sleep {show(sleep)}, HRV {hrv} ms, Hybrid {hybrid}, and stress {show(stress)}. "
+            f"Sleep {show(sleep)}, HRV {hrv} ms, Hybrid {hybrid}, and yesterday's average stress {show(stress)}. "
             f"You have {steps} steps and exertion {show(exertion)}."
         )
         bullets = [
@@ -376,7 +377,7 @@ def _local_daily_brief(compact: dict, lang: str = "es") -> dict:
         ]
     else:
         summary = (
-            f"Sueño {show(sleep)}, HRV {hrv} ms, Hybrid {hybrid} y estrés {show(stress)}. "
+            f"Sueño {show(sleep)}, HRV {hrv} ms, Hybrid {hybrid} y estrés promedio de ayer {show(stress)}. "
             f"Llevas {steps} pasos y exertion {show(exertion)}."
         )
         bullets = [
@@ -600,6 +601,7 @@ def _brief_key(compact: dict) -> str:
         compact["sleep"],
         compact["heart"]["hrv"],
         compact["heart"]["resting"],
+        compact["stress_prev_day_avg"],
     ]
     return json.dumps(stable, sort_keys=True)
 

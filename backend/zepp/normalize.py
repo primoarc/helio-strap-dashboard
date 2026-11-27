@@ -482,6 +482,9 @@ def build_snapshot(
         if carried:
             today["heart"].update(hrv=carried, hrvCarried=True)
 
+    # A medio día el promedio es casi solo sueño y sale bajo: se espera al día completo.
+    today["stressAvg"] = None
+
     synced = [to_number(_as_dict(d.get("parsed")).get("sync")) for d in valid]
     last_sync = max((s for s in synced if s), default=None)
 

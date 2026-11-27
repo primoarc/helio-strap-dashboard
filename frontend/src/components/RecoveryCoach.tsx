@@ -48,7 +48,9 @@ export default function RecoveryCoach({ today, week, lang }: Props) {
   const sleepAvg = avg(baselineDays.map((d) => d.sleep.score))
   const hrvAvg = avg(baselineDays.map((d) => d.heart.hrv))
   const rhrAvg = avg(baselineDays.map((d) => d.heart.resting))
-  const stressAvg = avg(baselineDays.map((d) => d.stress))
+  // El estrés compara días completos: ayer contra los anteriores.
+  const stressYesterday = baselineDays.at(-1)?.stressAvg ?? null
+  const stressBase = avg(baselineDays.slice(0, -1).map((d) => d.stressAvg))
   const hybridAvg = avg(baselineDays.map((d) => d.bodyBattery))
   const heartUnit = lang === 'en' ? 'bpm' : 'ppm'
 
@@ -92,7 +94,13 @@ export default function RecoveryCoach({ today, week, lang }: Props) {
       2,
       ` ${heartUnit}`,
     ),
-    driver(copy.stress, orDash(today.stress), diff(stressAvg, today.stress), 5, 5),
+    driver(
+      copy.stressYesterday,
+      orDash(stressYesterday),
+      diff(stressBase, stressYesterday),
+      5,
+      5,
+    ),
     driver(
       copy.hybridPeak,
       orDash(today.bodyBattery),

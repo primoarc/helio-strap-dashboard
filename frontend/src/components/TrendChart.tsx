@@ -21,6 +21,8 @@ interface Props {
   scale?: 'fixed100' | 'auto'
   /** sufijo del valor actual del pie, p. ej. 'ms' */
   unit?: string
+  /** rótulo del último valor del pie, si no es el de hoy */
+  latestLabel?: string
 }
 
 type Range = 7 | 30
@@ -35,6 +37,7 @@ export default function TrendChart({
   invert = false,
   scale = 'fixed100',
   unit = '',
+  latestLabel,
 }: Props) {
   const copy = TEXT[lang]
   // id sin caracteres especiales: va dentro de url(#...)
@@ -243,7 +246,7 @@ export default function TrendChart({
         <div className="-mt-2 flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-faint">
           <span>{range === 7 ? copy.sevenDays : copy.thirtyDays}</span>
           <span className="text-solar-bright">
-            {copy.current}{' '}
+            {latestLabel ?? copy.current}{' '}
             {latest.value == null ? '—' : `${Math.round(latest.value)}${unit}`}
           </span>
         </div>

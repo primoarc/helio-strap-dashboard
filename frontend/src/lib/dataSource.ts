@@ -88,6 +88,7 @@ export async function fetchDailyBrief(
 
   const demo = buildDemoSnapshot()
   const today = demo.today
+  const stressYesterday = demo.week[demo.week.length - 2].stressAvg
   return {
     date: today.date,
     generatedAt: new Date().toISOString(),
@@ -98,8 +99,8 @@ export async function fetchDailyBrief(
         : `Construir: readiness ${today.readiness}`,
     summary:
       lang === 'en'
-        ? `Sleep ${today.sleep.score}, HRV ${today.heart.hrv} ms, Hybrid ${today.bodyBatteryNow}, and stress ${today.stress}.`
-        : `Sueño ${today.sleep.score}, HRV ${today.heart.hrv} ms, Hybrid ${today.bodyBatteryNow} y estrés ${today.stress}.`,
+        ? `Sleep ${today.sleep.score}, HRV ${today.heart.hrv} ms, Hybrid ${today.bodyBatteryNow}, and yesterday's average stress ${stressYesterday}.`
+        : `Sueño ${today.sleep.score}, HRV ${today.heart.hrv} ms, Hybrid ${today.bodyBatteryNow} y estrés promedio de ayer ${stressYesterday}.`,
     recommendation:
       lang === 'en'
         ? 'Good day for zone 2, technique, or controlled strength.'
