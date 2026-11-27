@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 _SLEEP_MODE = {
     4: "light",
     5: "deep",
-    7: "rem",
-    8: "awake",
+    7: "awake",
+    8: "rem",
 }
 # Totales agregados por etapa que entrega el summary.
 _STAGE_TOTALS = (("dp", "deep"), ("lt", "light"), ("dt", "rem"), ("wk", "awake"))
@@ -146,29 +146,15 @@ def extract_metric(item: dict[str, Any], kind: str) -> Optional[float]:
         if isinstance(samples, list):
             return _mean([s.get("sdnn") for s in samples if isinstance(s, dict)])
         return None
-    if kind == "hybridCharge":
+    if kind in ("hybridCharge", "exertion"):
+        # resumen diario de Charge: máximo del día y energía consumida (acumulada)
+        field = "maxCharge" if kind == "hybridCharge" else "cumulativeConsumptionEnergy"
         v = _as_obj(item.get("value")) or {}
         samples = v.get("samples") if isinstance(v, dict) else None
         if isinstance(samples, list):
-            vals = [
-                s.get("maxCharge")
-                for s in samples
-                if isinstance(s, dict) and isinstance(s.get("maxCharge"), (int, float))
-            ]
-            return float(vals[-1]) if vals else None
-        return None
-    if kind == "exertion":
-        v = _as_obj(item.get("value")) or {}
-        samples = v.get("samples") if isinstance(v, dict) else None
-        if isinstance(samples, list):
-            vals = [
-                s.get("exertionScore")
-                for s in samples
-                if isinstance(s, dict)
-                and isinstance(s.get("exertionScore"), (int, float))
-                and 0 <= s.get("exertionScore") < 255
-            ]
-            return float(vals[-1]) if vals else None
+            vals = [to_number(_as_dict(s).get(field)) for s in samples]
+            vals = [x for x in vals if x is not None and 0 <= x <= 100]
+            return max(vals) if vals else None
         return None
     if kind == "stress":
         # La app Zepp muestra el estado actual; usamos el último punto del día.
@@ -277,7 +263,8 @@ def build_day(
     return {
         "date": _day_date(raw),
         "readiness": metric("readiness"),
-        "bodyBattery": metric("bodyBattery"),
+        "bodyBattery": metric("bodyBattery"),  # máximo del día
+        "bodyBatteryNow": metric("bodyBatteryNow", minimum=0),
         "stress": metric("stress"),
         "exertion": metric("exertion", minimum=0),
         "spo2": metric("spo2"),
@@ -288,6 +275,7 @@ def build_day(
             "wakeTime": _ts_iso(slp.get("ed")) if total_min else None,
             "segments": segments,
             "efficiency": efficiency,
+            "awakenings": to_int(slp.get("wc")) if total_min else None,
         },
         "heart": {
             "resting": resting or None,
@@ -302,8 +290,8 @@ def build_day(
             "stepsGoal": to_int(parsed.get("goal")) or 8000,
             "distanceKm": round(to_int(stp.get("dis")) / 1000, 1),
             "calories": to_int(stp.get("cal")),
-            "activeMinutes": to_int(stp.get("runDist")) // 100,
-            "hourly": _hourly_from_stages(stp),
+            "activeMinutes": _active_minutes(stp),
+            "hourly": stp.get("hourly") or _hourly_from_stages(stp),
         },
         "workouts": workouts or [],  # de /v1/sport/run/history.json
     }
@@ -318,6 +306,17 @@ def _hourly_from_stages(stp: dict[str, Any]) -> list[int]:
         hour = min(23, max(0, to_int(s.get("start")) // 60))
         hourly[hour] += to_int(s.get("step"))
     return hourly
+
+
+def _active_minutes(stp: dict[str, Any]) -> int:
+    """Minutos dentro de los tramos de actividad que registra Zepp."""
+    total = 0
+    for s in stp.get("stage") or []:
+        s = _as_dict(s)
+        start, stop = to_number(s.get("start")), to_number(s.get("stop"))
+        if start is not None and stop is not None and stop >= start:
+            total += int(stop - start) + 1  # ambos extremos incluidos
+    return min(total, 1440)
 
 
 def _day_date(d: dict[str, Any]) -> str:
@@ -382,13 +381,11 @@ def _event_date(ev: dict[str, Any], kind: str, offsets: dict[str, int]) -> Optio
     """Día local de un evento (reglas contrastadas con las fechas de sueño)."""
     ts = ev.get("timestamp") or ev.get("time")
     noon = 12 * 3600  # medianoche local + 12 h cae en su fecha UTC
-    if kind == "exertion":  # marca 00:00 UTC del propio día
-        return _utc_date(ts)
     if kind == "stress":  # medianoche local
         return _utc_date(ts, noon)
     if kind == "spo2":  # instante de la medición
         return _local_date(ts, offsets)
-    # medianoche local (readiness, batería) o inicio del sueño (HRV)
+    # medianoche local (readiness, batería, esfuerzo) o inicio del sueño (HRV)
     value = _as_dict(_as_obj(ev.get("value")))
     anchor = value.get("timestamp" if kind == "readiness" else "startTime")
     return _utc_date(anchor, noon) if to_number(anchor) else _utc_date(ts)
@@ -413,6 +410,34 @@ def extract_daily(
         except Exception:  # un evento ilegible no debe tumbar la métrica
             logger.warning("Evento %s de Zepp ignorado", kind, exc_info=True)
     return out
+
+
+def current_charge(
+    events: list[dict[str, Any]], offsets: Optional[dict[str, int]] = None
+) -> Optional[tuple[int, str]]:
+    """(Hybrid Charge actual, su fecha): media de carga física y mental más reciente."""
+    latest: Optional[tuple[float, int]] = None
+    for ev in events or []:
+        value = _as_dict(_as_obj(_as_dict(ev).get("value")))
+        start = to_number(value.get("startTime"))
+        samples = value.get("samples")
+        if start is None or not isinstance(samples, list):
+            continue
+        for sample in samples:
+            sample = _as_dict(sample)
+            physical = to_number(sample.get("physical"))
+            mental = to_number(sample.get("mental"))
+            if physical is None or mental is None:
+                continue
+            if not (0 <= physical <= 100 and 0 <= mental <= 100):  # 255 = sin dato
+                continue
+            at = start + (to_number(sample.get("s")) or 0)
+            if latest is None or at > latest[0]:
+                latest = (at, round((physical + mental) / 2))
+    if latest is None:
+        return None
+    day = _local_date(latest[0], offsets or {})
+    return (latest[1], day) if day else None
 
 
 def build_snapshot(
@@ -446,13 +471,19 @@ def build_snapshot(
     # El HRV de hoy a veces sincroniza tarde: solo hoy hereda el último conocido.
     today = week[-1]
     if today["heart"]["hrv"] is None:
-        today["heart"]["hrv"] = next(
+        carried = next(
             (d["heart"]["hrv"] for d in reversed(week[:-1]) if d["heart"]["hrv"]),
             None,
         )
+        if carried:
+            today["heart"].update(hrv=carried, hrvCarried=True)
+
+    synced = [to_number(_as_dict(d.get("parsed")).get("sync")) for d in valid]
+    last_sync = max((s for s in synced if s), default=None)
 
     return {
-        "device": device,
+        # bandSync: última vez que la banda subió datos a Zepp
+        "device": {**device, "bandSync": _ts_iso(last_sync)},
         "user": {"name": user_name},
         "today": today,
         "week": week,

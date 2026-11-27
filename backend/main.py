@@ -4,6 +4,7 @@ API del backend de Helio Strap.
 Expone el snapshot de salud ya normalizado para el frontend:
     GET /api/snapshot     → HealthSnapshot (mismo shape que frontend/src/types.ts)
     GET /api/daily-brief  → brief del día (OpenAI o resumen local)
+    GET /api/optimus/summary → resumen para el asistente (Bearer OPTIMUS_API_KEY)
     GET /api/health       → estado del servicio y de la conexión con Zepp
 
 Fuente de datos según configuración (.env):
@@ -34,10 +35,12 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.optimus import PERIODS, build_summary
 from backend.zepp.client import HuamiClient
 from backend.zepp.demo import build_demo_snapshot
 from backend.zepp.normalize import (
     build_snapshot,
+    current_charge,
     extract_daily,
     recent_days,
     to_int,
@@ -55,7 +58,7 @@ REFRESH_MIN_SECONDS = 30  # separación mínima entre refrescos forzados
 AUTH_MAX_FAILURES = 10
 AUTH_WINDOW_SECONDS = 300
 ZEPP_WORKERS = 5  # peticiones simultáneas a Zepp
-DAYS = 30  # historial devuelto en `week`
+DAYS = 31  # historial en `week`: 30 días de referencia + hoy
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Helio Strap API", version="0.1.0")
@@ -98,7 +101,7 @@ def _client() -> HuamiClient | None:
 _METRIC_EVENTS = [
     ("readiness", "v2", "readiness", "watch_score", "readiness"),
     ("bodyBattery", "v2", "Charge", "summary", "hybridCharge"),
-    ("exertion", "v2", "Charge", "real_data", "exertion"),
+    ("exertion", "v2", "Charge", "summary", "exertion"),
     ("hrv", "v2", "hrv_sdnn", "real_data", "hrv"),
     ("stress", "user", "all_day_stress", None, "stress"),
     ("spo2", "user", "blood_oxygen", "click", "spo2"),
@@ -121,7 +124,6 @@ def _fetch_events(
 def _apply_hourly_steps(days: list[dict], step_by_date: dict[str, list[int]]) -> None:
     """Reconstruye los pasos por hora desde el detalle minuto-a-minuto.
 
-    `stp.stage` del resumen son tramos de actividad, no un desglose horario.
     Los totales del resumen se respetan y solo se rellenan si vienen en cero.
     """
     for day in days:
@@ -138,13 +140,7 @@ def _apply_hourly_steps(days: list[dict], step_by_date: dict[str, list[int]]) ->
         if not isinstance(stp, dict):
             stp = parsed["stp"] = {}
 
-        hourly = [sum(steps[h * 60 : (h + 1) * 60]) for h in range(24)]
-        stp["stage"] = [
-            {"start": h * 60, "stop": (h + 1) * 60, "step": value}
-            for h, value in enumerate(hourly)
-            if value
-        ]
-        stp["runDist"] = sum(1 for v in steps if v) * 100
+        stp["hourly"] = [sum(steps[h * 60 : (h + 1) * 60]) for h in range(24)]
 
         if not to_int(stp.get("ttl")):
             stp["ttl"] = total
@@ -171,20 +167,33 @@ def _real_snapshot(client: HuamiClient) -> dict:
     last = datetime.strptime(days[-1]["date_time"], "%Y-%m-%d")
     detail_dates = [(last - timedelta(days=n)).strftime("%Y-%m-%d") for n in (0, 1)]
 
+    # El nivel actual de Hybrid sale de la serie por minuto; bastan 3 días.
+    recent_ms = int((now - timedelta(days=3)).timestamp() * 1000)
+
     with ThreadPoolExecutor(max_workers=ZEPP_WORKERS) as pool:
         detail_jobs = {d: pool.submit(client.day_detail, d) for d in detail_dates}
-        event_jobs = [
-            (key, kind, pool.submit(_fetch_events, client, ep, et, st, from_ms, to_ms))
-            for key, ep, et, st, kind in _METRIC_EVENTS
-        ]
+        # Varias métricas comparten stream: se pide cada uno una sola vez.
+        streams = {(ep, et, st) for _, ep, et, st, _ in _METRIC_EVENTS}
+        event_jobs = {
+            s: pool.submit(_fetch_events, client, *s, from_ms, to_ms) for s in streams
+        }
+        charge_job = pool.submit(
+            client.events_v2, "Charge", "real_data", recent_ms, to_ms
+        )
         sports_job = pool.submit(client.sport_history)
 
         details = {d: job.result() for d, job in detail_jobs.items()}
         metrics_by_date: dict[str, dict] = {}
-        for key, kind, job in event_jobs:
-            for day, value in extract_daily(job.result(), kind, offsets).items():
+        for key, ep, et, st, kind in _METRIC_EVENTS:
+            events = event_jobs[(ep, et, st)].result()
+            for day, value in extract_daily(events, kind, offsets).items():
                 metrics_by_date.setdefault(day, {})[key] = value
+        charge = current_charge(charge_job.result(), offsets)
         workouts = workouts_by_date(sports_job.result(), offsets)
+
+    latest_day = days[-1]["date_time"]
+    if charge and charge[1] >= latest_day:
+        metrics_by_date.setdefault(latest_day, {})["bodyBatteryNow"] = charge[0]
 
     _apply_hourly_steps(days, {d: steps for d, (_, steps) in details.items()})
 
@@ -246,7 +255,8 @@ def _compact_snapshot(snap: dict) -> dict:
         "date": today["date"],
         "source": snap.get("source"),
         "readiness": today["readiness"],
-        "hybrid_charge": today["bodyBattery"],
+        "hybrid_charge": today["bodyBatteryNow"],
+        "hybrid_charge_peak": today["bodyBattery"],
         "exertion": today["exertion"],
         "stress": today["stress"],
         "spo2": today["spo2"],
@@ -277,7 +287,7 @@ def _compact_snapshot(snap: dict) -> dict:
                 "hrv": d["heart"]["hrv"],
                 "rhr": d["heart"]["resting"],
                 "stress": d["stress"],
-                "hybrid_charge": d["bodyBattery"],
+                "hybrid_charge_peak": d["bodyBattery"],
                 "exertion": d["exertion"],
             }
             for d in snap["week"][-7:]
@@ -516,6 +526,22 @@ def _openai_daily_brief(compact: dict, lang: str = "es") -> dict:
     return brief
 
 
+def _check_optimus_key(authorization: Optional[str]) -> None:
+    """Exige `Authorization: Bearer <OPTIMUS_API_KEY>`; sin clave, todo es 401."""
+    key = os.getenv("OPTIMUS_API_KEY", "").strip()
+    scheme, _, token = (authorization or "").partition(" ")
+    if (
+        not key
+        or scheme.lower() != "bearer"
+        or not hmac.compare_digest(token.strip().encode(), key.encode())
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Token inválido",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 def _client_ip(request: Request) -> str:
     # x-forwarded-for solo es fiable detrás del proxy de Vercel.
     if os.getenv("VERCEL"):
@@ -604,6 +630,23 @@ def daily_brief(
         return brief
 
 
+@app.get("/api/optimus/summary")
+def optimus_summary(
+    period: str = "last_7_days",
+    authorization: Optional[str] = Header(default=None),
+) -> dict:
+    _check_optimus_key(authorization)
+    if period not in PERIODS:
+        raise HTTPException(
+            status_code=400, detail=f"period debe ser {' o '.join(PERIODS)}"
+        )
+    snap = _snapshot_cached()
+    # Nunca datos de ejemplo: el asistente los tomaría como reales.
+    if snap["source"] != "zepp":
+        raise HTTPException(status_code=503, detail="Sin datos de Zepp")
+    return build_summary(snap, period, datetime.now(timezone.utc))
+
+
 @app.get("/api/health")
 def health() -> dict:
     configured = _client() is not None
@@ -613,4 +656,5 @@ def health() -> dict:
         "mode": "zepp" if configured else "demo",
         "cache_ttl": CACHE_TTL,
         "ai_brief_configured": bool(os.getenv("OPENAI_API_KEY")),
+        "optimus_configured": bool(os.getenv("OPTIMUS_API_KEY", "").strip()),
     }

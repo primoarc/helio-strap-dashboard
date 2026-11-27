@@ -240,7 +240,7 @@ export default function App() {
           <HeroTriad today={today} lang={lang} />
           <div className="mt-6 grid w-full grid-cols-3 gap-2 border-t border-line pt-5 sm:max-w-md">
             <MiniRingStat
-              value={today.bodyBattery}
+              value={today.bodyBatteryNow}
               label="Hybrid"
               from="#2f9e74"
               to="var(--color-recovery)"

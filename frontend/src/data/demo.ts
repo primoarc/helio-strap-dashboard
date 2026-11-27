@@ -116,10 +116,13 @@ function buildDay(dayIndex: number, dateISO: string): DayData {
     new Date(bedtime).getTime() + totalMinutes * 60000,
   ).toISOString()
 
+  const bodyBattery = clamp(Math.round(readiness * 0.7 + r() * 30), 20, 100)
+
   return {
     date: dateISO,
     readiness,
-    bodyBattery: clamp(Math.round(readiness * 0.7 + r() * 30), 20, 100),
+    bodyBattery,
+    bodyBatteryNow: bodyBattery - 12,
     stress: clamp(Math.round(28 + r() * 45), 8, 92),
     exertion: clamp(Math.round(4 + r() * 24), 0, 100),
     spo2: Math.round(95 + r() * 3),

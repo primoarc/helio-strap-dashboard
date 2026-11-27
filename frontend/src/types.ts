@@ -64,7 +64,8 @@ export interface DayData {
   date: string // ISO (YYYY-MM-DD)
   /** "energía / readiness" — la métrica héroe, 0-100. null = sin dato */
   readiness: number | null
-  bodyBattery: number | null // 0-100
+  bodyBattery: number | null // 0-100, máximo del día
+  bodyBatteryNow: number | null // 0-100, nivel actual (solo el último día)
   stress: number | null // 0-100
   exertion: number | null // 0-100
   spo2: number | null // %

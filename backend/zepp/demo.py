@@ -39,11 +39,13 @@ def _day(seed: int, date: str) -> dict:
             base = resting + r.random() * 4
         series.append({"t": m, "v": max(42, min(178, round(base + (r.random() - 0.5) * 10)))})
     hr_vals = [p["v"] for p in series]
+    body_battery = max(20, min(100, round(readiness * 0.7 + r.randint(0, 30))))
 
     return {
         "date": date,
         "readiness": readiness,
-        "bodyBattery": max(20, min(100, round(readiness * 0.7 + r.randint(0, 30)))),
+        "bodyBattery": body_battery,
+        "bodyBatteryNow": body_battery - 12,
         "stress": max(8, min(92, 28 + r.randint(0, 45))),
         "exertion": max(0, min(100, 4 + r.randint(0, 24))),
         "spo2": 95 + r.randint(0, 3),

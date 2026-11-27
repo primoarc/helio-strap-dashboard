@@ -96,6 +96,19 @@ endpoints require it — the UI shows a login screen. Leave it empty and the das
 is open (fine for demo/local). **These are your health metrics: don't leave a real
 deployment public without it.**
 
+### Assistant summary API (optional)
+
+`GET /api/optimus/summary?period=last_7_days|last_night` returns sleep, recovery,
+heart, activity and alerts as JSON for an external assistant. Set
+`OPTIMUS_API_KEY` and send it as a bearer token:
+
+```bash
+curl -H "Authorization: Bearer $OPTIMUS_API_KEY" "https://<your-app>/api/optimus/summary"
+```
+
+Metrics Zepp does not provide are omitted. `entrenamientos` is a total for the
+period; steps and active minutes only count completed days.
+
 ### 5. Deploy to Vercel
 
 Everything is wired (`vercel.json`, `api/index.py`, root `requirements.txt`). Steps

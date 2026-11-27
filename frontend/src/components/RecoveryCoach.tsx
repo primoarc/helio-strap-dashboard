@@ -93,7 +93,13 @@ export default function RecoveryCoach({ today, week, lang }: Props) {
       ` ${heartUnit}`,
     ),
     driver(copy.stress, orDash(today.stress), diff(stressAvg, today.stress), 5, 5),
-    driver('Hybrid', orDash(today.bodyBattery), diff(today.bodyBattery, hybridAvg), 3, 5),
+    driver(
+      copy.hybridPeak,
+      orDash(today.bodyBattery),
+      diff(today.bodyBattery, hybridAvg),
+      3,
+      5,
+    ),
   ]
 
   const positive = drivers.filter((d) => d.polarity === 'up').length

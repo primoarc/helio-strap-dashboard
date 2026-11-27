@@ -39,6 +39,7 @@ git init && git add . && git commit -m "Helio Strap dashboard"
 | `ZEPP_USER_ID` | tu user id | Runtime |
 | `ZEPP_API_HOST` | p. ej. `api-mifit.zepp.com` | Runtime — host regional (lo guarda `get_token`) |
 | `SITE_PASSWORD` | tu contraseña | Runtime — protege los datos; usa una larga |
+| `OPTIMUS_API_KEY` | clave aleatoria larga | Opcional — acceso de `/api/optimus/summary`; sin ella responde 401 |
 | `OPENAI_API_KEY` | tu clave | Opcional — activa el brief con IA; sin ella usa el resumen local |
 | `OPENAI_MODEL` | tu modelo | Opcional — modelo del brief (default en el código) |
 | `OPENAI_TIMEOUT_SECONDS` | `20` | Opcional — timeout de la llamada a OpenAI |

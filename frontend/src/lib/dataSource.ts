@@ -98,8 +98,8 @@ export async function fetchDailyBrief(
         : `Construir: readiness ${today.readiness}`,
     summary:
       lang === 'en'
-        ? `Sleep ${today.sleep.score}, HRV ${today.heart.hrv} ms, Hybrid ${today.bodyBattery}, and stress ${today.stress}.`
-        : `Sueño ${today.sleep.score}, HRV ${today.heart.hrv} ms, Hybrid ${today.bodyBattery} y estrés ${today.stress}.`,
+        ? `Sleep ${today.sleep.score}, HRV ${today.heart.hrv} ms, Hybrid ${today.bodyBatteryNow}, and stress ${today.stress}.`
+        : `Sueño ${today.sleep.score}, HRV ${today.heart.hrv} ms, Hybrid ${today.bodyBatteryNow} y estrés ${today.stress}.`,
     recommendation:
       lang === 'en'
         ? 'Good day for zone 2, technique, or controlled strength.'

@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from backend.zepp.normalize import (
     build_snapshot,
+    current_charge,
     extract_daily,
     recent_days,
     workouts_by_date,
@@ -89,6 +90,55 @@ class MissingData(unittest.TestCase):
         self.assertEqual(sum(s["minutes"] for s in sleep["segments"]), 460)
 
 
+class Charge(unittest.TestCase):
+    def event(self, **value):
+        return {"timestamp": 1795737600000, "value": {"startTime": 1795737600000, **value}}
+
+    def test_daily_peak_and_consumption_come_from_summary(self):
+        event = self.event(
+            samples=[
+                {"maxCharge": 60, "cumulativeConsumptionEnergy": 10},
+                {"maxCharge": 70, "cumulativeConsumptionEnergy": 20},
+            ]
+        )
+        self.assertEqual(list(extract_daily([event], "hybridCharge").values()), [70])
+        self.assertEqual(list(extract_daily([event], "exertion").values()), [20])
+
+    def test_current_charge_is_latest_valid_average(self):
+        event = self.event(
+            samples=[
+                {"s": 0, "physical": 90, "mental": 80},
+                {"s": 60000000, "physical": 70.4, "mental": 40.1},
+                {"s": 69000000, "physical": 255, "mental": 255},
+            ]
+        )
+        self.assertEqual(current_charge([event])[0], 55)
+        self.assertIsNone(current_charge([None, {"value": {"samples": 3}}]))
+
+
+class SummaryFields(unittest.TestCase):
+    def test_active_minutes_and_awakenings(self):
+        stage = [{"start": 0, "stop": 9, "step": 5}, {"start": 60, "stop": 64}]
+        today = snapshot(
+            [day("2026-06-25", stp={"stage": stage, "runDist": 6105}, slp={"dp": 80, "wc": 3})]
+        )["today"]
+        self.assertEqual(today["activity"]["activeMinutes"], 15)
+        self.assertEqual(today["sleep"]["awakenings"], 3)
+
+    def test_stage_modes_without_totals(self):
+        stage = [{"mode": m, "start": 0, "stop": 10} for m in (4, 5, 7, 8)]
+        segments = snapshot([day("2026-06-25", slp={"stage": stage})])["today"]["sleep"]["segments"]
+        self.assertEqual(
+            [s["stage"] for s in segments], ["light", "deep", "awake", "rem"]
+        )
+
+    def test_band_sync_is_the_latest(self):
+        days = [day("2026-06-24", sync=1782300000), day("2026-06-25", sync=1782400000)]
+        self.assertEqual(
+            snapshot(days)["device"]["bandSync"], "2026-06-25T15:06:40+00:00"
+        )
+
+
 class Readiness(unittest.TestCase):
     def test_uses_global_score_not_physical_subscore(self):
         def ev(ts, **value):
@@ -132,7 +182,12 @@ class DayRules(unittest.TestCase):
 
     def test_exertion_and_stress(self):
         self.assertEqual(
-            self.dated("exertion", "2026-11-10T00:00", samples=[{"exertionScore": 5}]),
+            self.dated(
+                "exertion",
+                "2026-11-10T00:00",
+                startTime=ms("2026-11-10T06:00"),
+                samples=[{"cumulativeConsumptionEnergy": 20}],
+            ),
             ["2026-11-10"],
         )
         event = {"timestamp": ms("2026-11-09T23:00"), "data": [{"value": 30}]}
