@@ -4,7 +4,7 @@ import { type Lang } from '../lib/i18n'
 
 interface Props {
   series: Point[]
-  resting: number
+  resting: number | null
   height?: number
   lang: Lang
 }
@@ -66,7 +66,7 @@ export default function HeartRateChart({
   }
 
   const vals = series.map((p) => p.v)
-  const min = Math.min(...vals, resting) - 6
+  const min = Math.min(...vals, resting ?? Infinity) - 6
   const max = Math.max(...vals) + 8
 
   // Eje X por minuto del día (0-1439). Si la serie no trae 't' usa el índice.
@@ -82,7 +82,6 @@ export default function HeartRateChart({
   const area = `${line} L${pts[pts.length - 1].x.toFixed(1)},${H - padBottom} L${pts[0].x.toFixed(
     1,
   )},${H - padBottom} Z`
-  const restY = y(resting)
 
   // Pico del día
   const peakIdx = vals.indexOf(Math.max(...vals))
@@ -139,23 +138,27 @@ export default function HeartRateChart({
         })}
 
       {/* línea de reposo */}
-      <line
-        x1={padX}
-        x2={W - padX}
-        y1={restY}
-        y2={restY}
-        stroke="var(--color-line-strong)"
-        strokeDasharray="3 5"
-      />
-      <text
-        x={padX}
-        y={restY - 5}
-        className="font-mono"
-        fontSize="10"
-        fill="var(--color-faint)"
-      >
-        {en ? 'resting' : 'reposo'} {resting}
-      </text>
+      {resting != null && (
+        <g>
+          <line
+            x1={padX}
+            x2={W - padX}
+            y1={y(resting)}
+            y2={y(resting)}
+            stroke="var(--color-line-strong)"
+            strokeDasharray="3 5"
+          />
+          <text
+            x={padX}
+            y={y(resting) - 5}
+            className="font-mono"
+            fontSize="10"
+            fill="var(--color-faint)"
+          >
+            {en ? 'resting' : 'reposo'} {resting}
+          </text>
+        </g>
+      )}
 
       <path d={area} fill={`url(#hr-fill-${id})`} />
       <path

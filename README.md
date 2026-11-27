@@ -84,7 +84,7 @@ to a structured JSON schema.
 ```bash
 OPENAI_API_KEY=
 OPENAI_MODEL=gpt-5.4-mini
-OPENAI_TIMEOUT_SECONDS=30
+OPENAI_TIMEOUT_SECONDS=20
 ```
 
 Never put the key in `frontend/.env` or in files that go to GitHub.
@@ -105,7 +105,9 @@ and environment variables in **[DEPLOY.md](DEPLOY.md)**.
 
 - **What works reliably:** steps, sleep, calories, heart rate. Proprietary Zepp
   metrics (readiness, hybrid charge, stress, SpO₂, HRV) come from separate cloud
-  endpoints; some are derived transparently when missing.
+  endpoints and show as "—" when Zepp doesn't return them.
+- **Tests:** `backend/.venv/bin/python -m unittest discover -s backend/tests -t .`
+- **Timezones:** days are cut using the offset Zepp reports; nothing to configure.
 - **Battery is not exposed** by the Zepp cloud API, so the UI shows "—" unless you set
   a fixed value via `DEVICE_BATTERY`.
 

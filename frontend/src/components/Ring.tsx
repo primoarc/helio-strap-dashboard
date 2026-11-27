@@ -85,6 +85,7 @@ export default function Ring({
             strokeWidth={stroke}
             strokeLinecap="round"
             strokeDasharray={`${arc * draw} ${circ}`}
+            strokeOpacity={pct > 0 ? 1 : 0}
             filter={glow ? `url(#glow-${id})` : undefined}
             style={{ transition: 'stroke-dasharray 1.1s cubic-bezier(0.22,1,0.36,1)' }}
           />

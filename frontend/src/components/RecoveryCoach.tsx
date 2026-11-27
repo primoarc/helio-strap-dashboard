@@ -1,5 +1,5 @@
 import type { DayData } from '../types'
-import { scoreLabel } from '../lib/format'
+import { orDash, scoreLabel } from '../lib/format'
 import { TEXT, type Lang } from '../lib/i18n'
 
 interface Props {
@@ -16,9 +16,15 @@ interface Driver {
   polarity: 'up' | 'down' | 'flat'
 }
 
-function avg(values: number[]): number {
-  const clean = values.filter((v) => Number.isFinite(v) && v > 0)
-  return clean.length ? clean.reduce((sum, v) => sum + v, 0) / clean.length : 0
+/** promedio de los días con dato; null si no hay ninguno */
+function avg(values: (number | null)[]): number | null {
+  const clean = values.filter((v): v is number => v != null && v > 0)
+  return clean.length ? clean.reduce((sum, v) => sum + v, 0) / clean.length : null
+}
+
+/** a - b, o null si falta alguno */
+function diff(a: number | null, b: number | null): number | null {
+  return a == null || b == null ? null : a - b
 }
 
 function signed(n: number, unit = ''): string {
@@ -44,68 +50,73 @@ export default function RecoveryCoach({ today, week, lang }: Props) {
   const rhrAvg = avg(baselineDays.map((d) => d.heart.resting))
   const stressAvg = avg(baselineDays.map((d) => d.stress))
   const hybridAvg = avg(baselineDays.map((d) => d.bodyBattery))
-
-  const sleepDelta = today.sleep.score - sleepAvg
-  const hrvDeltaPct = hrvAvg ? ((today.heart.hrv - hrvAvg) / hrvAvg) * 100 : 0
-  const rhrDelta = rhrAvg - today.heart.resting
-  const stressDelta = stressAvg - today.stress
-  const hybridDelta = today.bodyBattery - hybridAvg
   const heartUnit = lang === 'en' ? 'bpm' : 'ppm'
 
+  /** delta positivo = mejor que tu base */
+  function driver(
+    label: string,
+    value: string,
+    delta: number | null,
+    weight: number,
+    threshold: number,
+    unit = '',
+  ): Driver {
+    if (delta == null) {
+      return { label, value, detail: copy.noData, impact: 0, polarity: 'flat' }
+    }
+    return {
+      label,
+      value,
+      detail: `${signed(delta, unit)} ${copy.vsBase}`,
+      impact: clamp(Math.abs(delta) * weight, 8, 100),
+      polarity: delta >= threshold ? 'up' : delta <= -threshold ? 'down' : 'flat',
+    }
+  }
+
+  const hrvDelta = diff(today.heart.hrv, hrvAvg)
   const drivers: Driver[] = [
-    {
-      label: copy.sleep,
-      value: String(today.sleep.score),
-      detail: `${signed(sleepDelta)} ${copy.vsBase}`,
-      impact: clamp(Math.abs(sleepDelta) * 4, 8, 100),
-      polarity: sleepDelta >= 2 ? 'up' : sleepDelta <= -2 ? 'down' : 'flat',
-    },
-    {
-      label: 'HRV',
-      value: `${today.heart.hrv}ms`,
-      detail: `${signed(hrvDeltaPct, '%')} ${copy.vsBase}`,
-      impact: clamp(Math.abs(hrvDeltaPct) * 3, 8, 100),
-      polarity: hrvDeltaPct >= 5 ? 'up' : hrvDeltaPct <= -5 ? 'down' : 'flat',
-    },
-    {
-      label: 'RHR',
-      value: `${today.heart.resting}`,
-      detail: `${signed(rhrDelta)} ${heartUnit} ${copy.vsBase}`,
-      impact: clamp(Math.abs(rhrDelta) * 12, 8, 100),
-      polarity: rhrDelta >= 2 ? 'up' : rhrDelta <= -2 ? 'down' : 'flat',
-    },
-    {
-      label: copy.stress,
-      value: String(today.stress),
-      detail: `${signed(stressDelta)} ${copy.vsBase}`,
-      impact: clamp(Math.abs(stressDelta) * 5, 8, 100),
-      polarity: stressDelta >= 5 ? 'up' : stressDelta <= -5 ? 'down' : 'flat',
-    },
-    {
-      label: 'Hybrid',
-      value: String(today.bodyBattery),
-      detail: `${signed(hybridDelta)} ${copy.vsBase}`,
-      impact: clamp(Math.abs(hybridDelta) * 3, 8, 100),
-      polarity: hybridDelta >= 5 ? 'up' : hybridDelta <= -5 ? 'down' : 'flat',
-    },
+    driver(copy.sleep, orDash(today.sleep.score), diff(today.sleep.score, sleepAvg), 4, 2),
+    driver(
+      'HRV',
+      orDash(today.heart.hrv, 'ms'),
+      hrvDelta != null && hrvAvg ? (hrvDelta / hrvAvg) * 100 : null,
+      3,
+      5,
+      '%',
+    ),
+    driver(
+      'RHR',
+      orDash(today.heart.resting),
+      diff(rhrAvg, today.heart.resting),
+      12,
+      2,
+      ` ${heartUnit}`,
+    ),
+    driver(copy.stress, orDash(today.stress), diff(stressAvg, today.stress), 5, 5),
+    driver('Hybrid', orDash(today.bodyBattery), diff(today.bodyBattery, hybridAvg), 3, 5),
   ]
 
   const positive = drivers.filter((d) => d.polarity === 'up').length
   const negative = drivers.filter((d) => d.polarity === 'down').length
+  const { readiness, exertion } = today
   const mode =
-    today.readiness >= 75
+    readiness == null
+      ? copy.noData
+      : readiness >= 75
       ? copy.push
-      : today.readiness >= 55
+      : readiness >= 55
       ? negative > positive
         ? copy.easyBuild
         : copy.build
       : copy.protect
   const coaching =
-    mode === copy.push
+    readiness == null
+      ? copy.noReadinessCoach
+      : mode === copy.push
       ? copy.highLoadOk
       : mode === copy.protect
       ? copy.protectCoach
-      : today.exertion <= 10
+      : exertion != null && exertion <= 10
       ? copy.zone2Coach
       : copy.moderateCoach
 
@@ -123,17 +134,17 @@ export default function RecoveryCoach({ today, week, lang }: Props) {
           </div>
           <div className="mt-5 flex items-end gap-3">
             <span className="font-display text-6xl font-bold leading-none tnum text-ink">
-              {today.readiness}
+              {orDash(readiness)}
             </span>
             <div className="pb-2">
               <div className="font-mono text-xs uppercase text-solar-bright">
-                {scoreLabel(today.readiness, lang)}
+                {scoreLabel(readiness, lang)}
               </div>
               <div className="mt-1 h-1.5 w-28 overflow-hidden rounded-full bg-elevated">
                 <div
                   className="h-full rounded-full"
                   style={{
-                    width: `${today.readiness}%`,
+                    width: `${readiness ?? 0}%`,
                     background:
                       'linear-gradient(90deg, var(--color-strain), var(--color-solar), var(--color-recovery))',
                   }}

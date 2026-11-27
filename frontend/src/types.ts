@@ -17,11 +17,11 @@ export interface SleepSegment {
 export interface SleepData {
   /** minutos dormidos en total */
   totalMinutes: number
-  score: number // 0-100
-  bedtime: string // ISO
-  wakeTime: string // ISO
+  score: number | null // 0-100
+  bedtime: string | null // ISO
+  wakeTime: string | null // ISO
   segments: SleepSegment[]
-  efficiency: number // 0-100 (%)
+  efficiency: number | null // 0-100 (%)
 }
 
 export interface Point {
@@ -31,11 +31,11 @@ export interface Point {
 }
 
 export interface HeartRateData {
-  resting: number
-  current: number
-  min: number
-  max: number
-  hrv: number // ms (RMSSD)
+  resting: number | null
+  current: number | null
+  min: number | null
+  max: number | null
+  hrv: number | null // ms (SDNN)
   /** serie del día (1 punto cada ~5 min) */
   series: Point[]
 }
@@ -62,17 +62,20 @@ export interface Workout {
 
 export interface DayData {
   date: string // ISO (YYYY-MM-DD)
-  /** "energía / readiness" — la métrica héroe, 0-100 */
-  readiness: number
-  bodyBattery: number // 0-100
-  stress: number // 0-100
-  exertion: number // 0-100
-  spo2: number // %
+  /** "energía / readiness" — la métrica héroe, 0-100. null = sin dato */
+  readiness: number | null
+  bodyBattery: number | null // 0-100
+  stress: number | null // 0-100
+  exertion: number | null // 0-100
+  spo2: number | null // %
   sleep: SleepData
   heart: HeartRateData
   activity: ActivityData
   workouts: Workout[]
 }
+
+/** ok · stale: último dato bueno · offline: datos de ejemplo */
+export type SnapshotStatus = 'ok' | 'stale' | 'offline'
 
 export interface HealthSnapshot {
   device: {
@@ -88,6 +91,7 @@ export interface HealthSnapshot {
   /** historial para tendencias, orden ascendente, hoy al final (hasta 30 días) */
   week: DayData[]
   source: 'demo' | 'zepp'
+  status: SnapshotStatus
 }
 
 export interface DailyBrief {

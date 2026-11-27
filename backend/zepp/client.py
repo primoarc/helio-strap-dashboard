@@ -117,7 +117,7 @@ class HuamiClient:
         app_token: Optional[str] = None,
         user_id: Optional[str] = None,
         api_host: Optional[str] = None,
-        timeout: int = 20,
+        timeout: int = 15,
     ) -> None:
         self.email = email
         self.password = password
@@ -224,22 +224,17 @@ class HuamiClient:
         en la clave 'parsed'.
         """
         s = self.session()
-        url = f"https://{s.api_host}/v1/data/band_data.json"
-        headers = {"apptoken": s.app_token, "appname": _CLIENT_APP}
-        params = {
-            "query_type": "summary",
-            "device_type": "android_phone",
-            "userid": s.user_id,
-            "from_date": from_date,
-            "to_date": to_date,
-        }
-        r = requests.get(
-            url, headers=headers, params=params, timeout=self.timeout
+        payload = self._get(
+            "/v1/data/band_data.json",
+            {
+                "query_type": "summary",
+                "device_type": "android_phone",
+                "userid": s.user_id,
+                "from_date": from_date,
+                "to_date": to_date,
+            },
         )
-        if r.status_code == 401:
-            raise ZeppError("Token expirado o inválido (HTTP 401).")
-        r.raise_for_status()
-        days = r.json().get("data", [])
+        days = [d for d in payload.get("data") or [] if isinstance(d, dict)]
         for d in days:
             d["parsed"] = _decode_summary(d.get("summary"))
         return days
@@ -257,12 +252,12 @@ class HuamiClient:
         r.raise_for_status()
         return r.json()
 
-    def heart_rate(self, date_str: str) -> list[int]:
+    def day_detail(self, date_str: str) -> tuple[list[int], list[int]]:
         """
-        Serie intradía de FC (1 valor/minuto, 1440) para un día YYYY-MM-DD.
+        (FC, pasos) por minuto de un día YYYY-MM-DD, desde band_data 'detail'.
 
-        Viene en el blob `data_hr` del band_data 'detail': 1 byte por minuto.
-        0 = sin lectura; 254/255 = marcadores → se descartan.
+        `data_hr`: 1 byte por minuto. `data`: 3 bytes por minuto, el tercero son
+        los pasos (su suma coincide con `stp.ttl`).
         """
         s = self.session()
         try:
@@ -277,39 +272,14 @@ class HuamiClient:
                 },
             )
         except (requests.RequestException, ValueError, ZeppError):
-            return []
+            return [], []
         data = payload.get("data") or []
         if not data:
-            return []
-        return _decode_hr(data[-1].get("data_hr"))
-
-    def activity_steps(self, date_str: str) -> list[int]:
-        """
-        Pasos intradía (1 valor/minuto, 1440) desde el blob `data` del detail.
-
-        El blob trae 3 bytes por minuto: byte0 = marcador (0x7E), byte1 =
-        intensidad/actividad, byte2 = pasos del minuto. La suma diaria de byte2
-        coincide EXACTAMENTE con `stp.ttl` del resumen (verificado contra datos
-        reales del Helio Strap), por eso byte2 es la fuente correcta.
-        """
-        s = self.session()
-        try:
-            payload = self._get(
-                "/v1/data/band_data.json",
-                {
-                    "query_type": "detail",
-                    "device_type": "android_phone",
-                    "userid": s.user_id,
-                    "from_date": date_str,
-                    "to_date": date_str,
-                },
-            )
-        except (requests.RequestException, ValueError, ZeppError):
-            return []
-        data = payload.get("data") or []
-        if not data:
-            return []
-        return _decode_activity_steps(data[-1].get("data"))
+            return [], []
+        return (
+            _decode_hr(data[-1].get("data_hr")),
+            _decode_activity_steps(data[-1].get("data")),
+        )
 
     def sport_history(self) -> list[dict[str, Any]]:
         """
@@ -396,15 +366,15 @@ class HuamiClient:
 
 def _decode_summary(summary: Optional[str]) -> dict[str, Any]:
     """El campo 'summary' es JSON en base64 (a veces ya es JSON plano)."""
-    if not summary:
+    if not isinstance(summary, str) or not summary:
         return {}
-    try:
-        return json.loads(base64.b64decode(summary))
-    except (ValueError, json.JSONDecodeError):
+    for decode in (base64.b64decode, str):
         try:
-            return json.loads(summary)
-        except (ValueError, json.JSONDecodeError):
-            return {}
+            parsed = json.loads(decode(summary))
+        except ValueError:
+            continue
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
 
 
 def _decode_hr(raw: Optional[str]) -> list[int]:

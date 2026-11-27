@@ -5,8 +5,9 @@ import {
   fetchDailyBrief,
   fetchSnapshot,
   hasSitePassword,
+  TooManyAttemptsError,
 } from './lib/dataSource'
-import { hm, localDateKey, numberFormat, scoreLabel } from './lib/format'
+import { hm, localDateKey, numberFormat, orDash, scoreLabel } from './lib/format'
 import { LANG_STORAGE_KEY, normalizeLang, TEXT, type Lang } from './lib/i18n'
 
 import Sidebar from './components/Sidebar'
@@ -24,7 +25,8 @@ import Heartbeat from './components/Heartbeat'
 import Icon from './components/Icon'
 import RecoveryCoach from './components/RecoveryCoach'
 import DailyBriefPanel from './components/DailyBriefPanel'
-import PasswordGate from './components/PasswordGate'
+import PasswordGate, { type AuthError } from './components/PasswordGate'
+import StatusBanner from './components/StatusBanner'
 
 const SECTION_IDS = ['top', 'heart', 'sleep', 'activity', 'trends']
 
@@ -32,7 +34,7 @@ export default function App() {
   const [data, setData] = useState<HealthSnapshot | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [authRequired, setAuthRequired] = useState(false)
-  const [authFailed, setAuthFailed] = useState(false)
+  const [authError, setAuthError] = useState<AuthError | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [brief, setBrief] = useState<DailyBrief | null>(null)
   const [briefError, setBriefError] = useState<string | null>(null)
@@ -78,6 +80,20 @@ export default function App() {
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [])
 
+  /** true si el error era de contraseña y ya se muestra la pantalla de acceso */
+  const handleAuthError = useCallback((e: unknown) => {
+    if (e instanceof TooManyAttemptsError) {
+      setAuthError('locked')
+    } else if (e instanceof AuthRequiredError) {
+      // Con contraseña guardada y aun así 401: era incorrecta.
+      setAuthError(hasSitePassword() ? 'wrong' : null)
+    } else {
+      return false
+    }
+    setAuthRequired(true)
+    return true
+  }, [])
+
   const load = useCallback(async (refresh = false) => {
     setRefreshing(true)
     try {
@@ -85,19 +101,15 @@ export default function App() {
       setData(snap)
       setError(null)
       setAuthRequired(false)
-      setAuthFailed(false)
+      setAuthError(null)
     } catch (e) {
-      if (e instanceof AuthRequiredError) {
-        // Si ya había una contraseña guardada y aun así dio 401, fue incorrecta.
-        setAuthFailed(hasSitePassword())
-        setAuthRequired(true)
-      } else {
-        setError(e instanceof Error ? e.message : 'Error al cargar')
+      if (!handleAuthError(e)) {
+        setError(e instanceof Error ? e.message : String(e))
       }
     } finally {
       setRefreshing(false)
     }
-  }, [])
+  }, [handleAuthError])
 
   const loadBrief = useCallback(async (refresh = false) => {
     setBriefLoading(true)
@@ -105,24 +117,24 @@ export default function App() {
       setBrief(await fetchDailyBrief(refresh, lang))
       setBriefError(null)
     } catch (e) {
-      setBriefError(
-        e instanceof Error
-          ? e.message
-          : lang === 'en'
-          ? 'Could not generate'
-          : 'No se pudo generar',
-      )
+      if (!handleAuthError(e)) {
+        setBriefError(e instanceof Error ? e.message : TEXT[lang].briefError)
+      }
     } finally {
       setBriefLoading(false)
     }
-  }, [lang])
+  }, [lang, handleAuthError])
 
   useEffect(() => {
     load()
   }, [load])
 
+  const todayDate = data?.today.date
+  // Con datos de ejemplo no se genera brief.
+  const briefReady = data != null && data.status !== 'offline'
+
   useEffect(() => {
-    if (!data) return
+    if (!todayDate || !briefReady) return
 
     const now = new Date()
     const eight = new Date(now)
@@ -138,15 +150,15 @@ export default function App() {
     }, eight.getTime() - now.getTime())
 
     return () => window.clearTimeout(timeout)
-  }, [data?.today.date, loadBrief])
+  }, [todayDate, briefReady, loadBrief])
 
   if (authRequired) {
     return (
-      <PasswordGate lang={lang} failed={authFailed} onSubmit={() => load()} />
+      <PasswordGate lang={lang} error={authError} onSubmit={() => load()} />
     )
   }
 
-  if (error) {
+  if (error && !data) {
     return (
       <div className="grid min-h-svh place-items-center p-6 text-center">
         <div className="panel max-w-sm p-8">
@@ -154,7 +166,9 @@ export default function App() {
           <h1 className="mt-3 font-display text-xl text-ink">
             {copy.disconnected}
           </h1>
-          <p className="mt-2 text-sm text-muted">{error}</p>
+          <p className="mt-2 text-sm text-muted">
+            {copy.loadError}. {error}
+          </p>
           <button
             onClick={() => load()}
             className="panel-hover mt-5 rounded-lg bg-surface-2 px-4 py-2 text-sm text-ink"
@@ -192,6 +206,13 @@ export default function App() {
   const isCurrentDay = today.date === localDateKey()
   const recordLabel = isCurrentDay ? copy.today : copy.latestRecord
   const heartUnit = lang === 'en' ? 'bpm' : 'ppm'
+  const statusMessage = error
+    ? copy.refreshFailed
+    : data.status === 'offline'
+    ? copy.offlineBanner
+    : data.status === 'stale'
+    ? copy.staleBanner
+    : null
 
   return (
     <div className="flex">
@@ -205,6 +226,15 @@ export default function App() {
           onLangToggle={() => setLang((current) => (current === 'es' ? 'en' : 'es'))}
         />
 
+        {statusMessage && (
+          <StatusBanner
+            message={statusMessage}
+            actionLabel={copy.retry}
+            onAction={() => load(true)}
+            busy={refreshing}
+          />
+        )}
+
         {/* Fila 1 — tríada héroe glanceable (Recovery · Strain · Sleep) */}
         <Panel id="top" delay={0}>
           <HeroTriad today={today} lang={lang} />
@@ -212,21 +242,18 @@ export default function App() {
             <MiniRingStat
               value={today.bodyBattery}
               label="Hybrid"
-              display={String(today.bodyBattery)}
               from="#2f9e74"
               to="var(--color-recovery)"
             />
             <MiniRingStat
               value={today.stress}
               label={copy.stress}
-              display={String(today.stress)}
               from="var(--color-solar)"
               to="var(--color-strain)"
             />
             <MiniRingStat
               value={today.spo2}
               label="SpO₂"
-              display={String(today.spo2)}
               from="var(--color-info)"
               to="#7fe6ff"
             />
@@ -244,15 +271,19 @@ export default function App() {
               <div className="flex items-center gap-4 font-mono text-[11px] text-muted tnum">
                 <span className="flex items-center gap-1">
                   <span className="text-faint">{copy.activeShort}</span>
-                  <Heartbeat bpm={today.heart.current} size={15} />
+                  {today.heart.current == null ? (
+                    <b className="text-ink">—</b>
+                  ) : (
+                    <Heartbeat bpm={today.heart.current} size={15} />
+                  )}
                 </span>
                 <span>
                   <span className="text-faint">{copy.maxShort}</span>{' '}
-                  <b className="text-strain">{today.heart.max}</b>
+                  <b className="text-strain">{orDash(today.heart.max)}</b>
                 </span>
                 <span>
                   <span className="text-faint">hrv</span>{' '}
-                  <b className="text-ink">{today.heart.hrv}ms</b>
+                  <b className="text-ink">{orDash(today.heart.hrv, 'ms')}</b>
                 </span>
               </div>
             }
@@ -264,18 +295,20 @@ export default function App() {
             />
             <div className="mt-4 grid grid-cols-4 gap-3 border-t border-line pt-4">
               {[
-                { l: copy.resting, v: `${today.heart.resting}`, u: heartUnit },
-                { l: copy.minimum, v: `${today.heart.min}`, u: heartUnit },
-                { l: copy.maximum, v: `${today.heart.max}`, u: heartUnit },
-                { l: 'SpO₂', v: `${today.spo2}`, u: '%' },
+                { l: copy.resting, v: today.heart.resting, u: heartUnit },
+                { l: copy.minimum, v: today.heart.min, u: heartUnit },
+                { l: copy.maximum, v: today.heart.max, u: heartUnit },
+                { l: 'SpO₂', v: today.spo2, u: '%' },
               ].map((s) => (
                 <div key={s.l}>
                   <div className="font-mono text-[10px] uppercase tracking-wider text-faint">
                     {s.l}
                   </div>
                   <div className="mt-1 font-display text-xl font-semibold tnum text-ink">
-                    {s.v}
-                    <span className="ml-1 font-mono text-xs text-muted">{s.u}</span>
+                    {orDash(s.v)}
+                    {s.v != null && (
+                      <span className="ml-1 font-mono text-xs text-muted">{s.u}</span>
+                    )}
                   </div>
                 </div>
               ))}
@@ -335,23 +368,23 @@ export default function App() {
           <StatTile
             icon="bolt"
             label="Exertion"
-            value={today.exertion}
-            unit="%"
+            value={today.exertion ?? '—'}
+            unit={today.exertion == null ? undefined : '%'}
             delay={120}
           />
           <StatTile
             icon="heart"
             label="HRV"
-            value={today.heart.hrv}
-            unit="ms"
+            value={today.heart.hrv ?? '—'}
+            unit={today.heart.hrv == null ? undefined : 'ms'}
             accent="var(--color-strain)"
             delay={160}
           />
           <StatTile
             icon="drop"
             label="SpO₂"
-            value={today.spo2}
-            unit="%"
+            value={today.spo2 ?? '—'}
+            unit={today.spo2 == null ? undefined : '%'}
             accent="var(--color-info)"
             delay={200}
           />
@@ -367,11 +400,12 @@ export default function App() {
             right={
               <div className="text-right">
                 <div className="font-display text-lg font-semibold text-ink">
-                  {hm(today.sleep.totalMinutes)}
+                  {today.sleep.totalMinutes ? hm(today.sleep.totalMinutes) : '—'}
                 </div>
                 <div className="font-mono text-[11px] text-faint">
-                  {scoreLabel(today.sleep.score, lang)} · {today.sleep.efficiency}%{' '}
-                  {copy.efficiency}
+                  {scoreLabel(today.sleep.score, lang)}
+                  {today.sleep.efficiency != null &&
+                    ` · ${today.sleep.efficiency}% ${copy.efficiency}`}
                 </div>
               </div>
             }

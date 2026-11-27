@@ -22,8 +22,11 @@ export default function TopBar({
   const isCurrentDay = data.today.date === localDateKey()
   const dateLabel = longDate(data.today.date, lang)
   const recordLabel = isCurrentDay ? dateLabel : `${copy.lastRecord} · ${dateLabel}`
+  const live = data.source === 'zepp' && data.status === 'ok'
   const sourceLabel =
-    data.source === 'zepp'
+    data.status !== 'ok'
+      ? copy.disconnected
+      : data.source === 'zepp'
       ? isCurrentDay
         ? copy.sourceLive
         : copy.sourceConnected
@@ -34,7 +37,7 @@ export default function TopBar({
         <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.2em] text-faint">
           <span
             className={`inline-block h-1.5 w-1.5 rounded-full ${
-              data.source === 'zepp' ? 'bg-recovery' : 'bg-solar'
+              live ? 'bg-recovery' : data.status === 'ok' ? 'bg-solar' : 'bg-strain'
             }`}
             style={{ animation: 'pulse-soft 2.4s ease-in-out infinite' }}
           />
@@ -89,7 +92,8 @@ export default function TopBar({
         </div>
         <button
           onClick={onRefresh}
-          className="panel panel-hover flex items-center gap-2 px-3.5 py-2.5 text-sm text-muted hover:text-ink"
+          disabled={refreshing}
+          className="panel panel-hover flex items-center gap-2 px-3.5 py-2.5 text-sm text-muted hover:text-ink disabled:opacity-60"
         >
           <Icon
             name="sync"

@@ -1,6 +1,7 @@
 import type { DailyBrief, HealthSnapshot } from '../types'
 import { buildDemoSnapshot } from '../data/demo'
-import type { Lang } from './i18n'
+import { scoreLabel } from './format'
+import { TEXT, type Lang } from './i18n'
 
 /**
  * Única puerta de entrada a los datos para la UI.
@@ -23,6 +24,19 @@ export class AuthRequiredError extends Error {
   }
 }
 
+/** Demasiados intentos de contraseña (HTTP 429). */
+export class TooManyAttemptsError extends Error {
+  constructor() {
+    super('TOO_MANY_ATTEMPTS')
+    this.name = 'TooManyAttemptsError'
+  }
+}
+
+function throwIfBlocked(res: Response): void {
+  if (res.status === 401) throw new AuthRequiredError()
+  if (res.status === 429) throw new TooManyAttemptsError()
+}
+
 export function setSitePassword(pw: string): void {
   sessionStorage.setItem(PW_KEY, pw)
 }
@@ -42,9 +56,9 @@ export async function fetchSnapshot(refresh = false): Promise<HealthSnapshot> {
     const res = await fetch(`/api/snapshot${refresh ? '?refresh=1' : ''}`, {
       headers: authHeaders(),
     })
-    if (res.status === 401) throw new AuthRequiredError()
+    throwIfBlocked(res)
     if (!res.ok) {
-      throw new Error(`Backend Zepp respondió ${res.status}`)
+      throw new Error(`Backend Zepp: HTTP ${res.status}`)
     }
     return (await res.json()) as HealthSnapshot
   }
@@ -64,11 +78,10 @@ export async function fetchDailyBrief(
     const res = await fetch(`/api/daily-brief?${params.toString()}`, {
       headers: authHeaders(),
     })
-    if (res.status === 401) throw new AuthRequiredError()
+    throwIfBlocked(res)
+    if (res.status === 503) throw new Error(TEXT[lang].briefOffline)
     if (!res.ok) {
-      throw new Error(
-        lang === 'en' ? `Brief returned ${res.status}` : `Brief respondió ${res.status}`,
-      )
+      throw new Error(`${TEXT[lang].briefError} (HTTP ${res.status})`)
     }
     return (await res.json()) as DailyBrief
   }
@@ -95,17 +108,15 @@ export async function fetchDailyBrief(
     bullets:
       lang === 'en'
         ? [
-            `Readiness ${today.readiness}: ${today.readiness >= 70 ? 'good' : 'moderate'}.`,
+            `Readiness ${today.readiness}: ${scoreLabel(today.readiness, 'en').toLowerCase()}.`,
             `Sleep ${today.sleep.score} with ${Math.floor(today.sleep.totalMinutes / 60)}h ${String(today.sleep.totalMinutes % 60).padStart(2, '0')}m.`,
             `Exertion ${today.exertion}% with ${today.activity.steps} steps.`,
           ]
         : [
-            `Readiness ${today.readiness}: ${today.readiness >= 70 ? 'bueno' : 'moderado'}.`,
+            `Readiness ${today.readiness}: ${scoreLabel(today.readiness, 'es').toLowerCase()}.`,
             `Sueño ${today.sleep.score} con ${Math.floor(today.sleep.totalMinutes / 60)}h ${String(today.sleep.totalMinutes % 60).padStart(2, '0')}m.`,
             `Exertion ${today.exertion}% con ${today.activity.steps} pasos.`,
           ],
     warnings: [],
   }
 }
-
-export const dataMode = MODE

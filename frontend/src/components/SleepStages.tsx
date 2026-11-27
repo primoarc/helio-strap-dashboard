@@ -25,7 +25,11 @@ export default function SleepStages({
     rem: copy.rem,
     awake: copy.awake,
   }
-  const total = sleep.totalMinutes
+  // El eje incluye el tiempo despierto; totalMinutes solo el dormido.
+  const total = sleep.segments.reduce((sum, s) => sum + s.minutes, 0)
+  if (total <= 0) {
+    return <p className="py-8 text-center text-[13px] text-faint">{copy.noSleep}</p>
+  }
   const totals: Record<SleepStage, number> = {
     deep: 0,
     light: 0,

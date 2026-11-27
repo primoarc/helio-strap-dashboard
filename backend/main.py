@@ -2,46 +2,60 @@
 API del backend de Helio Strap.
 
 Expone el snapshot de salud ya normalizado para el frontend:
-    GET /api/snapshot   → HealthSnapshot (mismo shape que frontend/src/types.ts)
-    GET /api/health     → estado del servicio y de la conexión con Zepp
+    GET /api/snapshot     → HealthSnapshot (mismo shape que frontend/src/types.ts)
+    GET /api/daily-brief  → brief del día (OpenAI o resumen local)
+    GET /api/health       → estado del servicio y de la conexión con Zepp
 
 Fuente de datos según configuración (.env):
   - Si hay ZEPP_APP_TOKEN+ZEPP_USER_ID  → datos reales de la nube de Zepp.
   - Si hay ZEPP_EMAIL+ZEPP_PASSWORD     → login y datos reales.
   - Si no hay nada                       → snapshot demo (para cablear la UI).
 
-Incluye un caché en memoria (TTL) para no golpear la API de Huami en cada
-request — su endpoint de login tiene rate-limit estricto.
+`status` del snapshot: 'ok'; 'stale' (Zepp falló, se sirve el último bueno);
+'offline' (Zepp falló sin dato previo, se sirven datos de ejemplo).
+El caché vive en memoria: en serverless cada instancia tiene el suyo.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
+import threading
 import time
-from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.zepp.client import HuamiClient, ZeppError
+from backend.zepp.client import HuamiClient
 from backend.zepp.demo import build_demo_snapshot
-from backend.zepp.normalize import build_snapshot, extract_daily, workouts_by_date
+from backend.zepp.normalize import (
+    build_snapshot,
+    extract_daily,
+    recent_days,
+    to_int,
+    tz_offsets,
+    workouts_by_date,
+)
 
 # Carga backend/.env sin importar desde dónde se ejecute. En Vercel no existe
 # .env y las variables vienen del dashboard (load_dotenv no falla si no hay).
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
 CACHE_TTL = int(os.getenv("CACHE_TTL_SECONDS", "900"))  # 15 min por defecto
-# Ventana de historial devuelta en `week`. 30 días alcanza para el toggle
-# 7D/30D del frontend; band_data/events_* ya son 1 llamada por rango, así que
-# ampliarla no multiplica peticiones a Zepp.
-DAYS = 30
+FAILURE_TTL = 60  # tras un fallo, reintentar pronto
+REFRESH_MIN_SECONDS = 30  # separación mínima entre refrescos forzados
+AUTH_MAX_FAILURES = 10
+AUTH_WINDOW_SECONDS = 300
+ZEPP_WORKERS = 5  # peticiones simultáneas a Zepp
+DAYS = 30  # historial devuelto en `week`
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Helio Strap API", version="0.1.0")
@@ -52,8 +66,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_cache: dict[str, object] = {"at": 0.0, "data": None}
-_brief_cache: dict[str, object] = {"key": None, "data": None}
+_snapshot_lock = threading.Lock()
+_cache: dict = {
+    "data": None,
+    "last_good": None,
+    "expires_at": 0.0,
+    "built_at": float("-inf"),
+}
+_brief_lock = threading.Lock()
+_brief_cache: dict[str, dict] = {}  # idioma → {key, brief, at}
+_auth_lock = threading.Lock()
+_auth_failures: dict[str, list[float]] = {}  # IP → instantes de fallo
 
 
 def _client() -> HuamiClient | None:
@@ -69,7 +92,7 @@ def _client() -> HuamiClient | None:
     return None
 
 
-# Métricas propietarias → (endpoint, eventType, subType, kind)
+# Métricas propietarias → (clave, endpoint, eventType, subType, extractor)
 # 'v2'   = /v2/users/me/events   ·   'user' = /users/{id}/events
 # Códigos + parsing confirmados contra respuestas reales del Helio Strap.
 _METRIC_EVENTS = [
@@ -82,27 +105,24 @@ _METRIC_EVENTS = [
 ]
 
 
-def _metrics_by_date(client: HuamiClient, from_ms: int, to_ms: int) -> dict[str, dict]:
-    """Trae cada métrica propietaria en ventana de 7 días y la agrupa por día."""
-    by_date: dict[str, dict] = {}
-    for key, endpoint, et, st, kind in _METRIC_EVENTS:
-        if endpoint == "v2":
-            events = client.events_v2(et, st, from_ms, to_ms)
-        else:
-            events = client.events_user(et, from_ms, to_ms, sub_type=st)
-        for day, val in extract_daily(events, kind).items():
-            by_date.setdefault(day, {})[key] = val
-    return by_date
+def _fetch_events(
+    client: HuamiClient,
+    endpoint: str,
+    event_type: str,
+    sub_type: Optional[str],
+    from_ms: int,
+    to_ms: int,
+) -> list[dict]:
+    if endpoint == "v2":
+        return client.events_v2(event_type, sub_type, from_ms, to_ms)
+    return client.events_user(event_type, from_ms, to_ms, sub_type=sub_type)
 
 
 def _apply_hourly_steps(days: list[dict], step_by_date: dict[str, list[int]]) -> None:
     """Reconstruye los pasos por hora desde el detalle minuto-a-minuto.
 
-    `stp.stage` del resumen son tramos de ACTIVIDAD (ejercicio), no un desglose
-    horario — usarlo concentra todo el día en 1-2 horas. El blob detail sí trae
-    1 valor por minuto, así que de ahí derivamos las 24 horas reales. Los
-    totales del resumen (ttl/dis/cal) se respetan y solo se rellenan si vienen
-    en cero (días recientes que aún no agregan el summary).
+    `stp.stage` del resumen son tramos de actividad, no un desglose horario.
+    Los totales del resumen se respetan y solo se rellenan si vienen en cero.
     """
     for day in days:
         date = day.get("date") or day.get("date_time")
@@ -111,10 +131,13 @@ def _apply_hourly_steps(days: list[dict], step_by_date: dict[str, list[int]]) ->
         if not date or not total:
             continue
 
-        parsed = day.setdefault("parsed", {})
-        stp = parsed.setdefault("stp", {})
+        parsed = day.get("parsed")
+        if not isinstance(parsed, dict):
+            parsed = day["parsed"] = {}
+        stp = parsed.get("stp")
+        if not isinstance(stp, dict):
+            stp = parsed["stp"] = {}
 
-        # Pasos por hora REALES (minuto-a-minuto), no los tramos de ejercicio.
         hourly = [sum(steps[h * 60 : (h + 1) * 60]) for h in range(24)]
         stp["stage"] = [
             {"start": h * 60, "stop": (h + 1) * 60, "step": value}
@@ -123,54 +146,59 @@ def _apply_hourly_steps(days: list[dict], step_by_date: dict[str, list[int]]) ->
         ]
         stp["runDist"] = sum(1 for v in steps if v) * 100
 
-        # Totales: el resumen manda; solo rellena si llegó en cero.
-        if not int(stp.get("ttl") or 0):
+        if not to_int(stp.get("ttl")):
             stp["ttl"] = total
-        if not int(stp.get("dis") or 0):
+        if not to_int(stp.get("dis")):
             stp["dis"] = int(total * 0.72)
-        if not int(stp.get("cal") or 0):
+        if not to_int(stp.get("cal")):
             stp["cal"] = int(total * 0.04)
 
 
 def _real_snapshot(client: HuamiClient) -> dict:
-    now = datetime.now()
-    to_date = now.strftime("%Y-%m-%d")
-    from_date = (now - timedelta(days=DAYS - 1)).strftime("%Y-%m-%d")
-    from_ms = int((now - timedelta(days=DAYS - 1)).timestamp() * 1000)
-    to_ms = int(now.timestamp() * 1000)
+    now = datetime.now(timezone.utc)
+    end = now + timedelta(hours=14)  # cubre cualquier zona horaria
+    start = now - timedelta(days=DAYS)
+    from_ms = int(start.timestamp() * 1000)
+    to_ms = int(end.timestamp() * 1000)
 
-    days = client.band_data(from_date, to_date)
+    # band_data va primero: trae la zona del usuario y define cuál es "hoy".
+    raw_days = client.band_data(start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"))
+    days = recent_days(raw_days, now, DAYS)
+    if not days:
+        raise ValueError("La nube de Zepp no devolvió datos para el rango pedido.")
+    offsets = tz_offsets(days)
+    # HR y pasos intradía solo para el último día y el anterior.
+    last = datetime.strptime(days[-1]["date_time"], "%Y-%m-%d")
+    detail_dates = [(last - timedelta(days=n)).strftime("%Y-%m-%d") for n in (0, 1)]
 
-    # HR intradía (curva del chart) para hoy y ayer; barato y suficiente.
-    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
-    hr_by_date = {
-        to_date: client.heart_rate(to_date),
-        yesterday: client.heart_rate(yesterday),
-    }
-    step_by_date = {
-        to_date: client.activity_steps(to_date),
-        yesterday: client.activity_steps(yesterday),
-    }
-    _apply_hourly_steps(days, step_by_date)
+    with ThreadPoolExecutor(max_workers=ZEPP_WORKERS) as pool:
+        detail_jobs = {d: pool.submit(client.day_detail, d) for d in detail_dates}
+        event_jobs = [
+            (key, kind, pool.submit(_fetch_events, client, ep, et, st, from_ms, to_ms))
+            for key, ep, et, st, kind in _METRIC_EVENTS
+        ]
+        sports_job = pool.submit(client.sport_history)
 
-    metrics_by_date = _metrics_by_date(client, from_ms, to_ms)
-    workouts = workouts_by_date(client.sport_history())
+        details = {d: job.result() for d, job in detail_jobs.items()}
+        metrics_by_date: dict[str, dict] = {}
+        for key, kind, job in event_jobs:
+            for day, value in extract_daily(job.result(), kind, offsets).items():
+                metrics_by_date.setdefault(day, {})[key] = value
+        workouts = workouts_by_date(sports_job.result(), offsets)
 
-    # La nube de Zepp NO expone el nivel de batería del Helio Strap (ni el
-    # endpoint de devices ni el de eventos lo traen). Si quieres mostrar un
-    # valor, ponlo a mano en DEVICE_BATTERY; si no, va None y la UI lo oculta.
+    _apply_hourly_steps(days, {d: steps for d, (_, steps) in details.items()})
+
+    # La nube de Zepp no expone la batería: se fija a mano con DEVICE_BATTERY.
     batt_env = os.getenv("DEVICE_BATTERY", "").strip()
-    battery = int(batt_env) if batt_env.isdigit() else None
-
     device = {
         "name": "Helio Strap",
         "model": "Amazfit Helio",
-        "battery": battery,
-        "lastSync": now.isoformat(),
+        "battery": int(batt_env) if batt_env.isdigit() else None,
+        "lastSync": datetime.now(timezone.utc).isoformat(),
     }
     return build_snapshot(
         days,
-        hr_by_date,
+        {d: hr for d, (hr, _) in details.items()},
         device,
         user_name=os.getenv("USER_NAME", "Atleta"),
         metrics_by_date=metrics_by_date,
@@ -178,22 +206,42 @@ def _real_snapshot(client: HuamiClient) -> dict:
     )
 
 
-def _build_snapshot() -> dict:
+def _build_snapshot(last_good: Optional[dict]) -> dict:
     client = _client()
     if client is None:
         return build_demo_snapshot()
     try:
         return _real_snapshot(client)
-    except (ZeppError, Exception) as e:  # noqa: BLE001 — degradar a demo, no caer
-        logger.warning("Falling back to demo snapshot: %s: %s", type(e).__name__, e)
+    except Exception as e:  # noqa: BLE001 — degradar, no caer
+        logger.warning("Zepp falló: %s: %s", type(e).__name__, e)
+        if last_good is not None:
+            return {**last_good, "status": "stale"}
         snap = build_demo_snapshot()
+        snap["status"] = "offline"
         snap["device"]["model"] = f"Amazfit Helio (demo · {type(e).__name__})"
         return snap
 
 
+def _snapshot_cached(refresh: bool = False) -> dict:
+    # El lock evita que varias peticiones reconstruyan a la vez.
+    with _snapshot_lock:
+        now = time.monotonic()
+        forced = refresh and now - _cache["built_at"] >= REFRESH_MIN_SECONDS
+        if _cache["data"] is not None and not forced and now < _cache["expires_at"]:
+            return _cache["data"]
+        data = _build_snapshot(_cache["last_good"])
+        if data["status"] == "ok":
+            _cache["last_good"] = data
+            ttl = CACHE_TTL
+        else:
+            ttl = min(FAILURE_TTL, CACHE_TTL)
+        done = time.monotonic()
+        _cache.update(data=data, built_at=done, expires_at=done + ttl)
+        return data
+
+
 def _compact_snapshot(snap: dict) -> dict:
     today = snap["today"]
-    week = snap["week"]
     return {
         "date": today["date"],
         "source": snap.get("source"),
@@ -232,7 +280,7 @@ def _compact_snapshot(snap: dict) -> dict:
                 "hybrid_charge": d["bodyBattery"],
                 "exertion": d["exertion"],
             }
-            for d in week
+            for d in snap["week"][-7:]
         ],
     }
 
@@ -242,79 +290,97 @@ def _brief_language(lang: str) -> str:
 
 
 def _local_daily_brief(compact: dict, lang: str = "es") -> dict:
-    lang = _brief_language(lang)
-    readiness = int(compact["readiness"])
-    sleep = int(compact["sleep"]["score"])
-    hrv = int(compact["heart"]["hrv"])
-    stress = int(compact["stress"])
-    exertion = int(compact["exertion"])
-    spo2 = int(compact["spo2"])
-    hybrid = int(compact["hybrid_charge"])
-    steps = int(compact["activity"]["steps"])
+    en = _brief_language(lang) == "en"
 
-    if lang == "en":
-        mode = "Push" if readiness >= 75 else "Build" if readiness >= 55 else "Protect"
-        focus = "recovery" if readiness < 55 else "aerobic base" if exertion <= 10 else "moderate load"
+    def show(value: object) -> str:
+        return "—" if value is None else str(value)
+
+    readiness = compact["readiness"]
+    sleep = compact["sleep"]["score"]
+    minutes = compact["sleep"]["minutes"]
+    hrv = show(compact["heart"]["hrv"])
+    rhr = show(compact["heart"]["resting"])
+    stress = compact["stress"]
+    exertion = compact["exertion"]
+    spo2 = compact["spo2"]
+    hybrid = show(compact["hybrid_charge"])
+    steps = f"{compact['activity']['steps']:,}"
+
+    if readiness is None:
+        mode = "No data" if en else "Sin datos"
+        focus = "sync" if en else "sincronizar"
+        recommendation = (
+            "Sync your strap to get today's recommendation."
+            if en
+            else "Sincroniza tu strap para tener la recomendación de hoy."
+        )
     else:
-        mode = "Empujar" if readiness >= 75 else "Construir" if readiness >= 55 else "Proteger"
-        focus = "recuperación" if readiness < 55 else "base aeróbica" if exertion <= 10 else "carga moderada"
+        level = 2 if readiness >= 75 else 1 if readiness >= 55 else 0
+        modes = ("Protect", "Build", "Push") if en else ("Proteger", "Construir", "Empujar")
+        mode = modes[level]
+        if level == 0:
+            focus = "recovery" if en else "recuperación"
+        elif exertion is not None and exertion <= 10:
+            focus = "aerobic base" if en else "base aeróbica"
+        else:
+            focus = "moderate load" if en else "carga moderada"
+        recommendation = (
+            (
+                "Prioritize recovery, mobility, and sleep.",
+                "Good day for zone 2, technique, or controlled strength.",
+                "You can push if the plan calls for it.",
+            )
+            if en
+            else (
+                "Prioriza recuperación, movilidad y sueño.",
+                "Buen día para zona 2, técnica o fuerza controlada.",
+                "Puedes empujar si el plan lo pide.",
+            )
+        )[level]
 
     warnings = []
-    if spo2 and spo2 < 90:
+    if spo2 is not None and spo2 < 90:
         warnings.append(
             "Low SpO2: repeat the reading and check strap fit."
-            if lang == "en"
+            if en
             else "SpO2 baja: repite medición y revisa ajuste del strap."
         )
-    if stress >= 60:
+    if stress is not None and stress >= 60:
         warnings.append(
             "High stress: lower intensity if you feel fatigued."
-            if lang == "en"
+            if en
             else "Estrés alto: baja intensidad si notas fatiga."
         )
 
-    if lang == "en":
+    slept = f"{minutes // 60}h {minutes % 60:02d}m" if minutes else "—"
+    if en:
         summary = (
-            f"Sleep {sleep}, HRV {hrv} ms, Hybrid {hybrid}, and stress {stress}. "
-            f"You have {steps:,} steps and exertion {exertion}%."
-        )
-        recommendation = (
-            "Good day for zone 2, technique, or controlled strength."
-            if mode == "Build"
-            else "You can push if the plan calls for it."
-            if mode == "Push"
-            else "Prioritize recovery, mobility, and sleep."
+            f"Sleep {show(sleep)}, HRV {hrv} ms, Hybrid {hybrid}, and stress {show(stress)}. "
+            f"You have {steps} steps and exertion {show(exertion)}."
         )
         bullets = [
-            f"Readiness {readiness}: {mode.lower()}.",
-            f"Sleep {sleep} with {compact['sleep']['minutes'] // 60}h {compact['sleep']['minutes'] % 60:02d}m.",
-            f"HRV {hrv} ms and RHR {compact['heart']['resting']} bpm.",
-            f"Exertion {exertion}% with {steps:,} steps.",
+            f"Readiness {show(readiness)}: {mode.lower()}.",
+            f"Sleep {show(sleep)} with {slept}.",
+            f"HRV {hrv} ms and RHR {rhr} bpm.",
+            f"Exertion {show(exertion)} with {steps} steps.",
         ]
     else:
         summary = (
-            f"Sueño {sleep}, HRV {hrv} ms, Hybrid {hybrid} y estrés {stress}. "
-            f"Llevas {steps:,} pasos y exertion {exertion}%."
-        )
-        recommendation = (
-            "Buen día para zona 2, técnica o fuerza controlada."
-            if mode == "Construir"
-            else "Puedes empujar si el plan lo pide."
-            if mode == "Empujar"
-            else "Prioriza recuperación, movilidad y sueño."
+            f"Sueño {show(sleep)}, HRV {hrv} ms, Hybrid {hybrid} y estrés {show(stress)}. "
+            f"Llevas {steps} pasos y exertion {show(exertion)}."
         )
         bullets = [
-            f"Readiness {readiness}: {mode.lower()}.",
-            f"Sueño {sleep} con {compact['sleep']['minutes'] // 60}h {compact['sleep']['minutes'] % 60:02d}m.",
-            f"HRV {hrv} ms y RHR {compact['heart']['resting']} ppm.",
-            f"Exertion {exertion}% con {steps:,} pasos.",
+            f"Readiness {show(readiness)}: {mode.lower()}.",
+            f"Sueño {show(sleep)} con {slept}.",
+            f"HRV {hrv} ms y RHR {rhr} ppm.",
+            f"Exertion {show(exertion)} con {steps} pasos.",
         ]
 
     return {
         "date": compact["date"],
-        "generatedAt": datetime.now().isoformat(),
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
         "source": "local",
-        "title": f"{mode}: readiness {readiness}",
+        "title": f"{mode}: readiness {show(readiness)}",
         "summary": summary,
         "recommendation": recommendation,
         "focus": focus,
@@ -373,7 +439,7 @@ def _coerce_openai_brief(parsed: dict, compact: dict) -> dict:
 
     return {
         "date": compact["date"],
-        "generatedAt": datetime.now().isoformat(),
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
         "source": "openai",
         "title": str(parsed["title"]),
         "summary": str(parsed["summary"]),
@@ -391,13 +457,14 @@ def _openai_daily_brief(compact: dict, lang: str = "es") -> dict:
         return _local_daily_brief(compact, lang)
 
     model = os.getenv("OPENAI_MODEL", "gpt-5.4-mini")
-    timeout = int(os.getenv("OPENAI_TIMEOUT_SECONDS", "30"))
+    timeout = int(os.getenv("OPENAI_TIMEOUT_SECONDS", "20"))
     language = "English" if lang == "en" else "Spanish"
     prompt = {
         "role": "user",
         "content": (
             f"Generate a morning wellness brief in {language} for a recreational athlete. "
-            "Use only the supplied metrics. Do not diagnose disease and do not provide medical advice. "
+            "Use only the supplied metrics; null means no data, so do not guess it. "
+            "Do not diagnose disease and do not provide medical advice. "
             "Be concrete, conservative, and similar in tone to WHOOP. Keep summary plus recommendation under 90 words.\n\n"
             f"DATOS:\n{json.dumps(compact, ensure_ascii=False)}"
         ),
@@ -449,61 +516,92 @@ def _openai_daily_brief(compact: dict, lang: str = "es") -> dict:
     return brief
 
 
-def _check_auth(password: Optional[str]) -> None:
-    """Protege los datos con una contraseña simple (SITE_PASSWORD).
+def _client_ip(request: Request) -> str:
+    # x-forwarded-for solo es fiable detrás del proxy de Vercel.
+    if os.getenv("VERCEL"):
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.client.host if request.client else "unknown"
 
-    Si SITE_PASSWORD no está definida, los endpoints quedan abiertos (útil en
-    local/demo). En Vercel, defínela para exigir contraseña. La compara con la
-    cabecera X-Site-Password que envía el frontend.
+
+def _check_auth(request: Request, password: Optional[str]) -> None:
+    """Exige SITE_PASSWORD (cabecera X-Site-Password) y frena la fuerza bruta.
+
+    Sin SITE_PASSWORD los endpoints quedan abiertos (local/demo).
     """
     required = os.getenv("SITE_PASSWORD", "").strip()
     if not required:
         return
-    if password != required:
-        raise HTTPException(status_code=401, detail="Contraseña requerida")
-
-
-def _snapshot_cached(refresh: bool = False) -> dict:
-    now = time.time()
-    stale = _cache["data"] is None or now - float(_cache["at"]) > CACHE_TTL
-    # refresh=1 (botón de la UI) ignora el caché y baja datos frescos de Zepp.
-    if refresh or stale:
-        _cache["data"] = _build_snapshot()
-        _cache["at"] = now
-    return _cache["data"]  # type: ignore[return-value]
+    ip = _client_ip(request)
+    with _auth_lock:
+        now = time.monotonic()
+        recent = [
+            t for t in _auth_failures.pop(ip, []) if now - t < AUTH_WINDOW_SECONDS
+        ]
+        if len(recent) >= AUTH_MAX_FAILURES:
+            _auth_failures[ip] = recent
+            raise HTTPException(
+                status_code=429,
+                detail="Demasiados intentos",
+                headers={"Retry-After": str(AUTH_WINDOW_SECONDS)},
+            )
+        if password and hmac.compare_digest(password.encode(), required.encode()):
+            return
+        if password:  # la carga inicial sin cabecera no cuenta como intento
+            recent.append(now)
+        if recent:
+            _auth_failures[ip] = recent
+    raise HTTPException(status_code=401, detail="Contraseña requerida")
 
 
 @app.get("/api/snapshot")
 def snapshot(
+    request: Request,
     refresh: bool = False,
     x_site_password: Optional[str] = Header(default=None),
 ) -> dict:
-    _check_auth(x_site_password)
+    _check_auth(request, x_site_password)
     return _snapshot_cached(refresh)
+
+
+def _brief_key(compact: dict) -> str:
+    """Solo lo estable de la mañana: pasos o pulso no regeneran el brief."""
+    stable = [
+        compact["date"],
+        compact["source"],
+        compact["readiness"],
+        compact["sleep"],
+        compact["heart"]["hrv"],
+        compact["heart"]["resting"],
+    ]
+    return json.dumps(stable, sort_keys=True)
 
 
 @app.get("/api/daily-brief")
 def daily_brief(
+    request: Request,
     refresh: bool = False,
     lang: str = "es",
     x_site_password: Optional[str] = Header(default=None),
 ) -> dict:
-    _check_auth(x_site_password)
+    _check_auth(request, x_site_password)
     lang = _brief_language(lang)
     snap = _snapshot_cached(refresh)
+    if snap["status"] == "offline":
+        raise HTTPException(status_code=503, detail="Sin conexión con Zepp")
     compact = _compact_snapshot(snap)
-    cache_key = f"{compact['date']}:{lang}"
-    if (
-        not refresh
-        and _brief_cache["key"] == cache_key
-        and _brief_cache["data"] is not None
-    ):
-        return _brief_cache["data"]  # type: ignore[return-value]
+    key = _brief_key(compact)
 
-    brief = _openai_daily_brief(compact, lang)
-    _brief_cache["key"] = cache_key
-    _brief_cache["data"] = brief
-    return brief
+    with _brief_lock:
+        entry = _brief_cache.get(lang)
+        if entry and entry["key"] == key:
+            if not refresh or time.monotonic() - entry["at"] < REFRESH_MIN_SECONDS:
+                return entry["brief"]
+        brief = _openai_daily_brief(compact, lang)
+        if brief["source"] != "local-fallback":
+            _brief_cache[lang] = {"key": key, "brief": brief, "at": time.monotonic()}
+        return brief
 
 
 @app.get("/api/health")

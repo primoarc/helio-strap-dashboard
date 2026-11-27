@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import math
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 
 def _day(seed: int, date: str) -> dict:
     r = random.Random(seed)
     resting = 52 + r.randint(0, 8)
-    total = 380 + r.randint(0, 110)
     segments = []
     for _ in range(5):
         segments.append({"stage": "light", "minutes": 18 + r.randint(0, 12)})
@@ -90,10 +89,11 @@ def build_demo_snapshot() -> dict:
             "name": "Helio Strap",
             "model": "Amazfit Helio (demo backend)",
             "battery": 78,
-            "lastSync": datetime.now().isoformat(),
+            "lastSync": datetime.now(timezone.utc).isoformat(),
         },
         "user": {"name": "Atleta"},
         "today": week[-1],
         "week": week,
         "source": "demo",
+        "status": "ok",
     }

@@ -172,5 +172,6 @@ export function buildDemoSnapshot(): HealthSnapshot {
     today: week[week.length - 1],
     week,
     source: 'demo',
+    status: 'ok',
   }
 }

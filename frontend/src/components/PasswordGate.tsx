@@ -3,14 +3,16 @@ import { setSitePassword } from '../lib/dataSource'
 import { TEXT, type Lang } from '../lib/i18n'
 import Icon from './Icon'
 
+/** contraseña incorrecta, o bloqueo por demasiados intentos */
+export type AuthError = 'wrong' | 'locked'
+
 interface Props {
   lang: Lang
-  /** true tras un intento fallido, para mostrar el mensaje de error */
-  failed: boolean
+  error: AuthError | null
   onSubmit: () => void
 }
 
-export default function PasswordGate({ lang, failed, onSubmit }: Props) {
+export default function PasswordGate({ lang, error, onSubmit }: Props) {
   const copy = TEXT[lang]
   const [pw, setPw] = useState('')
 
@@ -42,8 +44,10 @@ export default function PasswordGate({ lang, failed, onSubmit }: Props) {
           placeholder={copy.lockPlaceholder}
           className="mt-5 w-full rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-center text-sm text-ink outline-none focus:border-line-strong"
         />
-        {failed && (
-          <p className="mt-2 text-[12px] text-strain">{copy.lockError}</p>
+        {error && (
+          <p className="mt-2 text-[12px] text-strain">
+            {error === 'locked' ? copy.lockTooMany : copy.lockError}
+          </p>
         )}
         <button
           type="submit"
